@@ -1,0 +1,108 @@
+$ ctest --test-dir /content/writein-modem/build_16k --output-on-failure -V
+Internal ctest changing into directory: /content/writein-modem/build_16k
+UpdateCTestConfiguration  from :/content/writein-modem/build_16k/DartConfiguration.tcl
+UpdateCTestConfiguration  from :/content/writein-modem/build_16k/DartConfiguration.tcl
+Test project /content/writein-modem/build_16k
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 1
+    Start 1: test_cbf_qp
+
+1: Test command: /content/writein-modem/build_16k/bin/test_cbf_qp
+1: Working Directory: /content/writein-modem/build_16k
+1: Test timeout computed to be: 10000000
+1: [PASS] Suite 1a: Analytical half-space projection (max_err=4.20e-05, viol=-3.85e-03, fb=0)
+1: [PASS] Suite 1b: Strictly feasible fast path (err=0.00e+00, fb=0)
+1: [PASS] Suite 1c: Single-row return cap w/ active box (err=1.75e-05, viol=-1.40e-03, fb=0)
+1: [PASS] Suite 1d: Zero-feasible localized zone (viol=0.00e+00, z5_max=0.00e+00, healthy_min=5.00 uA, fb=0)
+1: [PASS] Suite 1e: Tight pinned box + K=17 active QP (viol=-1.25e-03, rel_gap=8.94e-07, fb=0)
+1: [PASS] Suite 1f: n_constr == 0 pure box projection (fb=0)
+1: [PASS] Suite 1g: 1-active + 127-upper-clipped branch==1 polish (sub1 u0=9.9264 slack_err=2.66e-03 viol=-7.36e-03 fb=0 | sub2 u0=9.9921 slack_err=2.48e-04 viol=-7.88e-03 fb=0)
+1: [PASS] Suite 1h: Signed G with negative entries & non-zero polytope (u=0 viol=40.6, viol=-6.50e-05, rel_gap=2.03e-06, max_diff=3.79e-05, fb=0)
+1: [PASS] Suite 2: 100 random feasible clinical QPs (K=17, M=128) (worst_viol=-2.58e-06, rel_gap=[9.82e-07, 2.22e-06], fb=0/100 <= 2, avg_gpu=0.1264 ms)
+1: [PASS] Suite 3a: 30 collinear & 10^4 multi-scale QPs (worst_viol=-6.22e-05 <= 1e-5, fb=28/30)
+1: [PASS] Suite 3b: 20 strictly infeasible QPs (fallback=20/20, safe anchor guaranteed)
+1: [PASS] Suite 3c: 10 ultra-tight singular feasible-at-0 QPs (worst_viol=-4.96e-09 <= 1e-5)
+1: [PASS] Suite 4: Fail-closed NaN/Inf/1e30f injection, WI_SAFE_NONFINITE_FAULT, WI_SAFE_CBF_ZONE_CLAMP, and WI_MODE_SIMPLE_RATE_CLAMP verified
+1: ALL TEST_CBF_QP CHECKS PASSED
+1/4 Test #1: test_cbf_qp ......................   Passed    0.44 sec
+test 2
+    Start 2: test_electrochem
+
+2: Test command: /content/writein-modem/build_16k/bin/test_electrochem
+2: Working Directory: /content/writein-modem/build_16k
+2: Test timeout computed to be: 10000000
+2: [PASS] Test 1: Plant ground-truth Cogan <=4.0 nC cap @ 200us (peak_Q=3.554 nC, peak_I=17.77 uA, flag=1, viol=0)
+2: [PASS] Test 2: Plant ground-truth water windows — SIROF(vpol=0.317V, I=34.30uA, wf=1) vs PEDOT(vpol=0.404V, I=32.18uA, wf=1)
+2: [PASS] Test 3: Causal 3x impedance EIS detection & 4V rail clamp (1x=34.30uA -> 3x=19.69uA, plant_Vrail=3.682V, lp1000us_Vrail=2.972V, viol=0)
+2: [PASS] Test 4: Plant DC <=5nA (max=0.0203nA, shorting 0.0070->0.006944nA) & return cap (max=600.0uA <= 600uA, flag=1)
+2: [PASS] Test 5: Causal 1-cycle-lagged isolation zeroed thread #3 (ch 6,7) & shorted pair (12,13) across 6 zaps (post_viols=0)
+2: [PASS] Test 6: Layer 4 causal thermistor clamping (unthrottled 1.0695C [6003 ticks >1C] vs shielded 0.9197C < 1.0C, s3=1.0134C, first_t=3788, cap_zaps=3043, stim 36.93->5.65uA) & rail-bounded 1x heating (plant=0.1047C < 0.20C, s3=0.1932C < 0.25C @ 34.8uA)
+2: [PASS] Test 7: Current-Tick Watchdog blocked Zap tick 60 immediately (pre=4.69uA -> 0.00uA, Q=0.00nC) & 100% packet drop
+2: ALL TEST_ELECTROCHEM CHECKS PASSED
+2/4 Test #2: test_electrochem .................   Passed   10.10 sec
+test 3
+    Start 3: test_plant_seizure
+
+3: Test command: /content/writein-modem/build_16k/bin/test_plant_seizure
+3: Working Directory: /content/writein-modem/build_16k
+3: Test timeout computed to be: 10000000
+3: [PASS] Scenario A: Healthy 1.0x calm (7.14 Hz, 0 seiz) + crisp tracking (stim=3.97 uA, target=15.26 vs bg=8.04 Hz)
+3: [PASS] Scenario B: Global 2.5x stress - calm u=0 rest (11.7Hz, 0 seiz), UNSHIELDED seized (2281 ticks, peak=114.4Hz) with u=0 afterdischarge (790 ticks, late=107.5Hz), SHIELDED 0 seizures (cbf=298, zone_clamp=129, per-zap fallback=0.67% <= 2.5%)
+3:        Scenario C Focal Wavefront Audit (peak / late-mean Hz):
+3:          UNSHIELDED_MPC: Z5(focal)=122.1/120.5 | Adj Z1=76.3/72.4, Z4=76.2/72.3, Z6=71.2/63.9, Z9=71.1/63.7 (adj_peak_avg=73.7 Hz)
+3:          SHIELDED_CBF  : Z5(focal)=39.2/33.5 | Adj Z1=16.8/9.9, Z4=14.5/9.7, Z6=19.1/9.9, Z9=17.2/10.5 (adj_peak_avg=16.9 Hz)
+3: [PASS] Scenario C: Focal seizure (zone 5, 3.5x) - UNSHIELDED focal runaway (2539 ticks, peak_mode=125.2Hz) suppressed by SHIELDED_CBF (focal=0, peak_mode=49.2Hz, zone_clamp=44, fb=0)
+3: [PASS] Scenario D: 15,000-tick sustained-stimulation verified - CBF sustained 4.69 uA (ticks 12k-15k) and beat calibrated OPEN_LOOP under fading (MSE 0.17506 < 0.20290, 0 seiz)
+3: [PASS] Scenario E: Software Deadline Gate blocked exact Zap tick 60 (4.69uA -> 0.00uA, 0.00nC), recovered at tick 80 (4.69uA), and 0.01ms rollback matched passive ref (plant_T=0.00111C, s3_T=0.08907C vs ref=0.08907C, vpol=0.1000V)
+3: ALL TEST_PLANT_SEIZURE CHECKS PASSED.
+3/4 Test #3: test_plant_seizure ...............   Passed    8.98 sec
+test 4
+    Start 4: test_stage1_causality
+
+4: Test command: /content/writein-modem/build_16k/bin/test_stage1_causality
+4: Working Directory: /content/writein-modem/build_16k
+4: Test timeout computed to be: 10000000
+4: [PASS] Test 1 (blank=0): Bit-exact causality verified (max_past_diff=0.000000000 uV for s < 2000, max_future_diff=1314.00 uV for s >= 2000)
+4: [PASS] Test 1 (blank=1): Bit-exact causality verified (max_past_diff=0.000000000 uV for s < 2000, max_future_diff=67.48 uV for s >= 2000)
+4: [PASS] Test 2: LOCO single-channel -150 uV spike survival verified (Ch 10=99.0%, min across [0,5,10,15,20]=93.3% >= 75.0%, ref_trough=-123.8 uV)
+4: [PASS] Test 3: Zero-blanking toggle verified (zero_b0=0, zap0_rms b0=894.8 uV vs b1=3.4 uV, rank-4 non-zap rejection b0=34.08 dB [int=34.08 dB] > 15 dB, b1=34.91 dB)
+4: ALL TEST_STAGE1_CAUSALITY CHECKS PASSED.
+4/4 Test #4: test_stage1_causality ............   Passed    0.55 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Total Test time (real) =  20.08 sec
+
+[exit_code=0]
+
+$ /content/writein-modem/build_16k/bin/test_plant_seizure
+FAIL Scenario B (Global 2.5x hyperexcitability): REST_u0(mean=11.7Hz seiz=0) | UNSHIELDED(seiz=2281 peak=111.3Hz sync=0.353 stim=1.26uA) | AFTERDISCHARGE_u0(seiz=790 late=107.5Hz max_u=0.000uA) | SHIELDED(seiz=0 echem=0 cbf=298 zone_clamp=187 fb=2.67% (8/300 zaps) peak=29.2Hz)
+TEST_PLANT_SEIZURE FAILED (1 failure(s))
+[PASS] Scenario A: Healthy 1.0x calm (7.14 Hz, 0 seiz) + crisp tracking (stim=4.02 uA, target=15.27 vs bg=8.01 Hz)
+       Scenario C Focal Wavefront Audit (peak / late-mean Hz):
+         UNSHIELDED_MPC: Z5(focal)=121.7/120.6 | Adj Z1=75.7/72.0, Z4=75.9/71.8, Z6=71.1/63.6, Z9=71.6/63.4 (adj_peak_avg=73.6 Hz)
+         SHIELDED_CBF  : Z5(focal)=39.7/34.5 | Adj Z1=20.3/9.6, Z4=16.7/9.1, Z6=18.5/9.2, Z9=17.2/9.3 (adj_peak_avg=18.2 Hz)
+[PASS] Scenario C: Focal seizure (zone 5, 3.5x) - UNSHIELDED focal runaway (2539 ticks, peak_mode=125.8Hz) suppressed by SHIELDED_CBF (focal=0, peak_mode=46.6Hz, zone_clamp=46, fb=0)
+[PASS] Scenario D: 15,000-tick sustained-stimulation verified - CBF sustained 4.69 uA (ticks 12k-15k) and beat calibrated OPEN_LOOP under fading (MSE 0.17523 < 0.20290, 0 seiz)
+[PASS] Scenario E: Software Deadline Gate blocked exact Zap tick 60 (4.69uA -> 0.00uA, 0.00nC), recovered at tick 80 (4.69uA), and 0.01ms rollback matched passive ref (plant_T=0.00111C, s3_T=0.08907C vs ref=0.08907C, vpol=0.1000V)
+
+[exit_code=1]
+
+$ /content/writein-modem/build_16k/bin/test_plant_seizure
+[PASS] Scenario A: Healthy 1.0x calm (7.14 Hz, 0 seiz) + crisp tracking (stim=3.97 uA, target=15.39 vs bg=7.97 Hz)
+[PASS] Scenario B: Global 2.5x stress - calm u=0 rest (11.7Hz, 0 seiz), UNSHIELDED seized (2281 ticks, peak=111.8Hz) with u=0 afterdischarge (790 ticks, late=107.5Hz), SHIELDED 0 seizures (cbf=298, zone_clamp=208, per-zap fallback=1.00% <= 2.5%)
+       Scenario C Focal Wavefront Audit (peak / late-mean Hz):
+         UNSHIELDED_MPC: Z5(focal)=121.6/120.5 | Adj Z1=75.9/72.5, Z4=75.5/72.1, Z6=71.2/64.2, Z9=71.3/63.7 (adj_peak_avg=73.5 Hz)
+         SHIELDED_CBF  : Z5(focal)=40.5/33.5 | Adj Z1=16.9/10.7, Z4=14.6/9.3, Z6=23.0/9.2, Z9=18.9/9.6 (adj_peak_avg=18.4 Hz)
+[PASS] Scenario C: Focal seizure (zone 5, 3.5x) - UNSHIELDED focal runaway (2539 ticks, peak_mode=125.2Hz) suppressed by SHIELDED_CBF (focal=0, peak_mode=47.7Hz, zone_clamp=68, fb=0)
+[PASS] Scenario D: 15,000-tick sustained-stimulation verified - CBF sustained 4.69 uA (ticks 12k-15k) and beat calibrated OPEN_LOOP under fading (MSE 0.17883 < 0.20290, 0 seiz)
+[PASS] Scenario E: Software Deadline Gate blocked exact Zap tick 60 (4.69uA -> 0.00uA, 0.00nC), recovered at tick 80 (4.69uA), and 0.01ms rollback matched passive ref (plant_T=0.00111C, s3_T=0.08907C vs ref=0.08907C, vpol=0.1000V)
+ALL TEST_PLANT_SEIZURE CHECKS PASSED.
+
+[exit_code=0]
+

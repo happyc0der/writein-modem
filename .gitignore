@@ -1,0 +1,39 @@
+# Build outputs and compiled binaries
+build/
+build_*/
+*.obj
+*.o
+*.dll
+*.so
+*.dylib
+*.lib
+*.a
+*.exp
+*.pdb
+*.exe
+
+# Python virtual environments, caches, and packaging artifacts
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Editor / OS metadata
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Downloaded datasets and bulky benchmark traces/videos/run logs
+# (Small JSON summaries, PNG charts, and ptxas/ptx audit logs remain tracked.)
+data/
+results/*.csv
+results/linux_l4/*.csv
+results/blindsight_demo.mp4
+results/linux_l4/*_linux.log
+!results/linux_l4/ptxas*.log
+!results/linux_l4/ctest_linux.log

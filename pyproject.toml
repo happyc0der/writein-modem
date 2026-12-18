@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "writein-modem"
+version = "0.1.0"
+description = "writein-modem: Strictly causal GPU software-in-the-loop (SIL) cortical write-in testbed, real macaque ICMS artifact benchmark (ERAASR), and safety filter evaluation harness."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26.0",
+    "scipy>=1.12.0",
+    "matplotlib>=3.8.0",
+    "scikit-learn>=1.4.0",
+    "pillow>=10.2.0",
+    "imageio>=2.34.0",
+    "imageio-ffmpeg>=0.4.9",
+    "requests>=2.31.0",
+]
+
+[project.scripts]
+writein-datasets = "writein.datasets:main"
+writein-eval-capacity = "writein.eval_capacity:main"
+writein-eval-safety = "writein.eval_safety:main"
+writein-render-demo = "writein.render_demo:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["python/writein"]
