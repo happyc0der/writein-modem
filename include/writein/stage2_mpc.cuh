@@ -43,7 +43,9 @@ struct Stage2MPC {
         const float* d_applied_u,
         int32_t mode_enum,
         int32_t is_zap_applied,
-        int32_t is_zap_next
+        int32_t is_zap_next,
+        const int32_t* d_samples_since_pulse = nullptr,
+        int32_t tdm_period_ticks = WI_TDM_PERIOD_TICKS
     );
 
     uint32_t persistent_sram_bytes() const;

@@ -70,7 +70,7 @@ constexpr int kAuxClDrive        = 12; // row 12:     [WI_N_CHANNELS] latched cl
 constexpr int kAuxAlphaTail      = 13; // row 13:     [WI_N_CHANNELS] adaptive per-channel slow-tail decay
 constexpr int kAuxTileNoiseFloor = 14; // row 14:     [0..63] tile_nf (uV^2); [64..127] tile_ex_pow scratch
 constexpr int kAuxTileSpkAmp     = 15; // row 15:     [0..63] per-tile calm OMP spike amplitude EMA (uV)
-constexpr int kAuxScalars        = 16; // row 16:     [0]=cc_cnt, [1]=cal_warm, [2]=cal_cnt, [3]=cal_sum, [4]=base_ex_pow
+constexpr int kAuxScalars        = 16; // row 16:     [0]=cc_cnt, [1]=cal_warm, [2]=cal_cnt, [3]=cal_sum, [4]=base_ex_pow, [5]=prev_cand_ex, [6]=stable_streak
 constexpr int kAuxTotalRows      = 17;
 
 // Exact 2-section SOS 2nd-order Butterworth bandpass (300 - 6,000 Hz @ 20 kHz)
@@ -229,6 +229,8 @@ __global__ void stage1_reset_state_kernel(
         d_aux_buf[sc_base + 2] = 0.0f;
         d_aux_buf[sc_base + 3] = 0.0f;
         d_aux_buf[sc_base + 4] = kInitBaseExcessPow;
+        d_aux_buf[sc_base + 5] = 0.0f;
+        d_aux_buf[sc_base + 6] = 0.0f;
     }
 }
 
@@ -1460,12 +1462,12 @@ __global__ void stage1_tiled_omp_demix_kernel(
                 if (cal_warm < 2.0f && q_est > 1.0f && q_est < 500.0f) {
                     const float a_init = (cal_warm < 0.5f) ? 0.65f : 0.45f;
                     tile_nf = (1.0f - a_init) * tile_nf + a_init * fminf(fmaxf(q_est, 8.0f), 450.0f);
-                } else if (cal_cnt < 6.0f && q_est > 1.0f && q_est < 500.0f && prev_rate < 35.0f) {
+                } else if (cal_cnt < 6.0f && q_est > 1.0f && q_est < 500.0f && prev_rate < 28.0f) {
                     tile_nf = 0.75f * tile_nf + 0.25f * fminf(fmaxf(q_est, 8.0f), 450.0f);
                 } else if (q_est < tile_nf) {
                     tile_nf = 0.85f * tile_nf + 0.15f * fmaxf(q_est, 8.0f);
-                } else if (q_est < 450.0f && prev_rate < 35.0f) {
-                    tile_nf = 0.94f * tile_nf + 0.06f * fminf(q_est, 400.0f);
+                } else if (q_est < 450.0f && prev_rate < 24.0f) {
+                    tile_nf = 0.97f * tile_nf + 0.03f * fminf(q_est, 350.0f);
                 }
                 tile_nf = sanitize_float(tile_nf, 5.0f, 500.0f, kInitTileNoisePow);
                 d_aux_buf[kAuxTileNoiseFloor * WI_N_CHANNELS + mode_id] = tile_nf;
@@ -1474,7 +1476,7 @@ __global__ void stage1_tiled_omp_demix_kernel(
                 float tile_spk_amp = sanitize_float(
                     d_aux_buf[kAuxTileSpkAmp * WI_N_CHANNELS + mode_id], 55.0f, 195.0f, kRefOmpSpkAmpUv
                 );
-                if (prev_rate < 35.0f && tile_spk_sum >= 0.5f && tile_spk_sum <= 4.5f && pass0_amp_cnt > 0.5f) {
+                if (prev_rate < 24.0f && tile_spk_sum >= 0.5f && tile_spk_sum <= 4.5f && pass0_amp_cnt > 0.5f) {
                     const float mean_wam = pass0_amp_sum / pass0_amp_cnt;
                     // Subtract threshold-censoring shift when noise_scale rises above nominal (thresh_nom ~ 42 uV)
                     const float amp_adj = fminf(
@@ -1631,11 +1633,14 @@ __global__ void stage1_sync_and_stats_kernel(
 
         // Reduce per-tile normalized excess MUA power for unsupervised online calibration.
         // Uses ONLY genuinely quiet background modes (unstimulated for >= 35 consecutive Zap
-        // cycles = >= 350 ms at 100 Hz TDM so NMDA/rebound transients have fully decayed, AND
-        // density-invariant local LFP coherence < 0.12, or pre-stim pc == 0) with >= 16 quiet
-        // modes active simultaneously so neither cold-start silence, switching-symbol rebound
-        // waves, nor hyperexcitable mute windows can bias the density estimate at 16k or 49k+.
+        // cycles = >= 350 ms at 100 Hz TDM so NMDA/rebound transients have fully decayed,
+        // density-invariant local LFP coherence < 0.12, and calm mode rate < 32 Hz, or
+        // pre-stim pc == 0) with >= 24 quiet modes active simultaneously plus spatial-CV
+        // and temporal-streak stationarity guards so neither cold-start silence,
+        // switching-symbol rebound waves, nor hyperexcitable mute windows can bias the
+        // density estimate at 16k or 49k+.
         float ex_acc = 0.0f;
+        float ex_acc2 = 0.0f;
         float ex_valid = 0.0f;
         if (d_aux_buf != nullptr) {
             const int ex_base = kAuxTileNoiseFloor * WI_N_CHANNELS + WI_N_MODES;
@@ -1648,9 +1653,11 @@ __global__ void stage1_sync_and_stats_kernel(
                 const float e0 = d_aux_buf[ex_base + tid];
                 const int z0 = ((tid / WI_MODE_W) / 2) * WI_HEAT_W + ((tid % WI_MODE_W) / 2);
                 const bool z0_calm = (z0 < WI_N_HEAT_ZONES) ? (s_zone_lfp_coh[z0] < 0.12f) : true;
-                const bool m0_unstim = (pre_stim || (d_aux_buf[unstim_base + tid] >= 35.0f)) && z0_calm;
+                const bool m0_unstim = (pre_stim || (d_aux_buf[unstim_base + tid] >= 35.0f)) && z0_calm && (r0 < 32.0f);
                 if (e0 >= 0.0f && m0_unstim) {
-                    ex_acc += sanitize_float(e0, 0.0f, 1e6f, 0.0f);
+                    const float e0_s = sanitize_float(e0, 0.0f, 1e6f, 0.0f);
+                    ex_acc += e0_s;
+                    ex_acc2 += e0_s * e0_s;
                     ex_valid += 1.0f;
                 }
             }
@@ -1659,14 +1666,17 @@ __global__ void stage1_sync_and_stats_kernel(
                 const float e1 = d_aux_buf[ex_base + m1];
                 const int z1 = ((m1 / WI_MODE_W) / 2) * WI_HEAT_W + ((m1 % WI_MODE_W) / 2);
                 const bool z1_calm = (z1 < WI_N_HEAT_ZONES) ? (s_zone_lfp_coh[z1] < 0.12f) : true;
-                const bool m1_unstim = (pre_stim || (d_aux_buf[unstim_base + m1] >= 35.0f)) && z1_calm;
+                const bool m1_unstim = (pre_stim || (d_aux_buf[unstim_base + m1] >= 35.0f)) && z1_calm && (r1 < 32.0f);
                 if (e1 >= 0.0f && m1_unstim) {
-                    ex_acc += sanitize_float(e1, 0.0f, 1e6f, 0.0f);
+                    const float e1_s = sanitize_float(e1, 0.0f, 1e6f, 0.0f);
+                    ex_acc += e1_s;
+                    ex_acc2 += e1_s * e1_s;
                     ex_valid += 1.0f;
                 }
             }
         }
         const float ex_sum = warp_reduce_sum(ex_acc);
+        const float ex_sum2 = warp_reduce_sum(ex_acc2);
         const float ex_cnt = warp_reduce_sum(ex_valid);
 
         const float zs = (tid < WI_N_HEAT_ZONES) ? s_zone_sync[tid] : 0.0f;
@@ -1698,7 +1708,8 @@ __global__ void stage1_sync_and_stats_kernel(
             d_global_stats[1] = sanitize_float(global_sync, 0.0f, 1.0f, 0.0f);
 
             // Unsupervised online quiet-baseline MUA calibration (strictly artifact-free quiet
-            // windows gated by density-invariant LFP coherence < 0.15, never compile-time WI_N_NEURONS).
+            // windows gated by density-invariant LFP coherence < 0.10, spatial CV <= 0.50,
+            // and temporal stationarity streak >= 10; never compile-time WI_N_NEURONS).
             if (d_aux_buf != nullptr) {
                 const int sc_base = kAuxScalars * WI_N_CHANNELS;
                 const float warm = sanitize_float(d_aux_buf[sc_base + 1], 0.0f, 10000.0f, 0.0f);
@@ -1711,27 +1722,49 @@ __global__ void stage1_sync_and_stats_kernel(
                     || (pc_cal >= 6.0f && ssp_after >= 160);
                 if (listen_tick && warm < kCalWarmupListenTicks) {
                     d_aux_buf[sc_base + 1] = warm + 1.0f;
-                } else if (artifact_free_slot && ex_cnt >= 16.0f && global_lfp_coh < 0.12f) {
+                } else if (artifact_free_slot && ex_cnt >= 24.0f && global_lfp_coh < 0.10f) {
                     float c_cnt = sanitize_float(d_aux_buf[sc_base + 2], 0.0f, 1000.0f, 0.0f);
                     float c_sum = sanitize_float(d_aux_buf[sc_base + 3], 0.0f, 1e9f, 0.0f);
                     float cur_base = sanitize_float(
                         d_aux_buf[sc_base + 4], kMinBaseExcessPow, kMaxBaseExcessPow, kInitBaseExcessPow
                     );
+                    float prev_cand_ex = sanitize_float(d_aux_buf[sc_base + 5], 0.0f, 1e6f, 0.0f);
+                    float stable_streak = sanitize_float(d_aux_buf[sc_base + 6], 0.0f, 1000.0f, 0.0f);
                     const float frame_ex_mean = ex_sum / ex_cnt;
-                    if (c_cnt < kCalWindowTicks && frame_ex_mean >= kMinValidCalExcessPow) {
-                        const bool accept = (c_cnt < 4.0f)
-                            || (frame_ex_mean >= 0.45f * cur_base && frame_ex_mean <= 2.25f * cur_base);
-                        if (accept) {
-                            c_sum += frame_ex_mean;
-                            c_cnt += 1.0f;
-                            cur_base = sanitize_float(
-                                c_sum / c_cnt, kMinBaseExcessPow, kMaxBaseExcessPow, kInitBaseExcessPow
-                            );
-                            d_aux_buf[sc_base + 2] = c_cnt;
-                            d_aux_buf[sc_base + 3] = c_sum;
-                            d_aux_buf[sc_base + 4] = cur_base;
+                    const float frame_var = fmaxf(0.0f, (ex_sum2 / ex_cnt) - frame_ex_mean * frame_ex_mean);
+                    const bool cv_ok = (frame_var <= 0.25f * frame_ex_mean * frame_ex_mean);
+                    if (!cv_ok || frame_ex_mean < kMinValidCalExcessPow) {
+                        d_aux_buf[sc_base + 6] = 0.0f;
+                    } else {
+                        if (prev_cand_ex > 1.0f &&
+                            frame_ex_mean >= 0.78f * prev_cand_ex &&
+                            frame_ex_mean <= 1.28f * prev_cand_ex) {
+                            stable_streak = fminf(stable_streak + 1.0f, 1000.0f);
+                            prev_cand_ex = 0.70f * prev_cand_ex + 0.30f * frame_ex_mean;
+                        } else {
+                            stable_streak = 0.0f;
+                            prev_cand_ex = frame_ex_mean;
+                        }
+                        d_aux_buf[sc_base + 5] = sanitize_float(prev_cand_ex, 0.0f, 1e6f, 0.0f);
+                        d_aux_buf[sc_base + 6] = stable_streak;
+
+                        if (stable_streak >= 10.0f && c_cnt < kCalWindowTicks) {
+                            const bool accept = (c_cnt < 4.0f)
+                                || (frame_ex_mean >= 0.50f * cur_base && frame_ex_mean <= 2.00f * cur_base);
+                            if (accept) {
+                                c_sum += frame_ex_mean;
+                                c_cnt += 1.0f;
+                                cur_base = sanitize_float(
+                                    c_sum / c_cnt, kMinBaseExcessPow, kMaxBaseExcessPow, kInitBaseExcessPow
+                                );
+                                d_aux_buf[sc_base + 2] = c_cnt;
+                                d_aux_buf[sc_base + 3] = c_sum;
+                                d_aux_buf[sc_base + 4] = cur_base;
+                            }
                         }
                     }
+                } else if (listen_tick && (global_lfp_coh >= 0.10f || (artifact_free_slot && ex_cnt < 24.0f))) {
+                    d_aux_buf[sc_base + 6] = 0.0f;
                 }
             }
         }

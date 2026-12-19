@@ -51,11 +51,12 @@ struct EngineAuxState {
     cudaGraphExec_t recover_tail_exec{nullptr};
 
     // Lightweight device snapshot of Stage 3 persistent state captured right before Zap execution
-    // (128 vpol + 128 dc + 16 temp + 17 dual + 128 last_u = 1,668 bytes) so a late deadline-blown
+    // (128 vpol + 128 dc + 16 temp + 16 k_est + 17 dual + 128 last_u = 1,732 bytes) so a late deadline-blown
     // software deadline gate rolls Stage 3 cleanly back to passive 1-tick decay (u = 0).
     float* d_s3_snap_vpol{nullptr};
     float* d_s3_snap_dc{nullptr};
     float* d_s3_snap_temp{nullptr};
+    float* d_s3_snap_k_est{nullptr};
     float* d_s3_snap_dual{nullptr};
     float* d_s3_snap_last_u{nullptr};
 
@@ -94,11 +95,13 @@ __global__ void __launch_bounds__(256, 1) k_s3_snapshot_pre_zap(
     const float* __restrict__ d_vpol_est,
     const float* __restrict__ d_dc_est_nC,
     const float* __restrict__ d_temp_est_C,
+    const float* __restrict__ d_k_est,
     const float* __restrict__ d_qp_dual_warm,
     const float* __restrict__ d_last_u_applied,
     float* __restrict__ d_snap_vpol,
     float* __restrict__ d_snap_dc,
     float* __restrict__ d_snap_temp,
+    float* __restrict__ d_snap_k_est,
     float* __restrict__ d_snap_dual,
     float* __restrict__ d_snap_last_u
 ) {
@@ -109,7 +112,8 @@ __global__ void __launch_bounds__(256, 1) k_s3_snapshot_pre_zap(
         d_snap_last_u[tid] = (d_last_u_applied != nullptr) ? d_last_u_applied[tid] : 0.0f;
     }
     if (tid < WI_N_HEAT_ZONES) {
-        d_snap_temp[tid] = d_temp_est_C[tid];
+        d_snap_temp[tid]  = d_temp_est_C[tid];
+        d_snap_k_est[tid] = d_k_est[tid];
     }
     if (tid < WI_CBF_MAX_CONSTR) {
         d_snap_dual[tid] = d_qp_dual_warm[tid];
@@ -120,18 +124,22 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
     const float* __restrict__ d_snap_vpol,
     const float* __restrict__ d_snap_dc,
     const float* __restrict__ d_snap_temp,
+    const float* __restrict__ d_snap_k_est,
     const float* __restrict__ d_snap_dual,
     const float* __restrict__ d_snap_last_u,
     const float* __restrict__ d_u_nom,
+    const float* __restrict__ d_demixed_modes,
     const float* __restrict__ d_hw_sense_temp_C,
     float* __restrict__ d_vpol_est,
     float* __restrict__ d_dc_est_nC,
     float* __restrict__ d_temp_est_C,
+    float* __restrict__ d_k_est,
     float* __restrict__ d_qp_dual_warm,
     float* __restrict__ d_u_safe,
     float* __restrict__ d_last_u_applied,
     Stage3TelemetryDev* __restrict__ d_tel,
-    float e_ocp
+    float e_ocp,
+    float r_ceil_cfg
 ) {
     // Matches stage3_cbf.cu Case 0 passive 1-tick decay constants (u = 0)
     constexpr float kShortDecayTick    = 0.84648172f; // exp(-0.5 / 3.0 ms)
@@ -216,6 +224,32 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
         }
         d_temp_est_C[tid] = t_next;
         my_temp = t_next;
+
+        // Exact IEEE-754 passive d_k_est rollback + 1-tick step matching Stage 3 Case 0
+        const float k_raw = d_snap_k_est[tid];
+        const float k_prev = ((__float_as_uint(k_raw) & 0x7F800000u) != 0x7F800000u)
+            ? fminf(fmaxf(k_raw, 0.0f), 2.5f) : 2.5f;
+        const int m0 = (zy * 2) * 8 + (zx * 2);
+        auto load_m = [&](int m) -> float {
+            if (d_demixed_modes == nullptr) return 0.0f;
+            const float mv = d_demixed_modes[m];
+            return ((__float_as_uint(mv) & 0x7F800000u) != 0x7F800000u) ? mv : 100.0f;
+        };
+        const float r0 = load_m(m0);
+        const float r1 = load_m(m0 + 1);
+        const float r2 = load_m(m0 + 8);
+        const float r3 = load_m(m0 + 9);
+        const float r_mean_z = 0.25f * (r0 + r1 + r2 + r3);
+        const float r_max_z  = fmaxf(fmaxf(r0, r1), fmaxf(r2, r3));
+        const float r_z_eff  = 0.50f * r_mean_z + 0.50f * r_max_z;
+        const float r_k0     = fmaxf(r_ceil_cfg + 6.0f, 1.0f);
+        const float r_norm   = __fdiv_rn(r_z_eff, r_k0);
+        const float r2_v     = r_norm * r_norm;
+        const float r4_v     = r2_v * r2_v;
+        const float j_in     = __fdiv_rn(4.5f * r4_v, 1.0f + r4_v);
+        const float j_out    = __fdiv_rn(2.6f * k_prev, 0.25f + k_prev) + __fdiv_rn(k_prev, 1.50f);
+        const float k_next   = fminf(fmaxf(k_prev + kDtSec * (j_in - j_out), 0.0f), 2.5f);
+        d_k_est[tid] = ((__float_as_uint(k_next) & 0x7F800000u) != 0x7F800000u) ? k_next : 2.5f;
     }
 
     const float w_vpol = pg_warp_reduce_max(my_vpol);
@@ -492,21 +526,25 @@ void enqueue_controller_pipeline(
         eng.stage3.d_u_safe,
         static_cast<int32_t>(eng.cfg.mode),
         f.s2_is_zap_applied,
-        f.s2_is_zap_next
+        f.s2_is_zap_next,
+        eng.stage1.d_samples_since_pulse,
+        eng.cfg.tdm_period_ticks
     );
 
-    // Snapshot Stage 3 persistent state (1,668 B) right before a Zap execution so a late
-    // deadline-blown software deadline gate can roll back vpol/dc/temp/dual_warm/last_u cleanly.
+    // Snapshot Stage 3 persistent state (1,732 B) right before a Zap execution so a late
+    // deadline-blown software deadline gate can roll back vpol/dc/temp/k_est/dual_warm/last_u cleanly.
     if (f.s3_is_zap != 0 && watchdog_zero == 0 && aux.d_s3_snap_vpol != nullptr) {
         k_s3_snapshot_pre_zap<<<1, 256, 0, eng.stream>>>(
             eng.stage3.d_vpol_est,
             eng.stage3.d_dc_est_nC,
             eng.stage3.d_temp_est_C,
+            eng.stage3.d_k_est,
             eng.stage3.d_qp_dual_warm,
             eng.stage3.d_last_u_applied,
             aux.d_s3_snap_vpol,
             aux.d_s3_snap_dc,
             aux.d_s3_snap_temp,
+            aux.d_s3_snap_k_est,
             aux.d_s3_snap_dual,
             aux.d_s3_snap_last_u
         );
@@ -689,6 +727,7 @@ void ClosedLoopEngine::init(const wi_engine_config_t& config) {
         if (aux.d_s3_snap_vpol)   { cudaFree(aux.d_s3_snap_vpol);   aux.d_s3_snap_vpol   = nullptr; }
         if (aux.d_s3_snap_dc)     { cudaFree(aux.d_s3_snap_dc);     aux.d_s3_snap_dc     = nullptr; }
         if (aux.d_s3_snap_temp)   { cudaFree(aux.d_s3_snap_temp);   aux.d_s3_snap_temp   = nullptr; }
+        if (aux.d_s3_snap_k_est)  { cudaFree(aux.d_s3_snap_k_est);  aux.d_s3_snap_k_est  = nullptr; }
         if (aux.d_s3_snap_dual)   { cudaFree(aux.d_s3_snap_dual);   aux.d_s3_snap_dual   = nullptr; }
         if (aux.d_s3_snap_last_u) { cudaFree(aux.d_s3_snap_last_u); aux.d_s3_snap_last_u = nullptr; }
 #ifdef _WIN32
@@ -723,6 +762,7 @@ void ClosedLoopEngine::init(const wi_engine_config_t& config) {
     check_ok(cudaMalloc(&aux.d_s3_snap_vpol,   WI_N_STIM_ACTIVE  * sizeof(float)), "cudaMalloc d_s3_snap_vpol");
     check_ok(cudaMalloc(&aux.d_s3_snap_dc,     WI_N_STIM_ACTIVE  * sizeof(float)), "cudaMalloc d_s3_snap_dc");
     check_ok(cudaMalloc(&aux.d_s3_snap_temp,   WI_N_HEAT_ZONES   * sizeof(float)), "cudaMalloc d_s3_snap_temp");
+    check_ok(cudaMalloc(&aux.d_s3_snap_k_est,  WI_N_HEAT_ZONES   * sizeof(float)), "cudaMalloc d_s3_snap_k_est");
     check_ok(cudaMalloc(&aux.d_s3_snap_dual,   WI_CBF_MAX_CONSTR * sizeof(float)), "cudaMalloc d_s3_snap_dual");
     check_ok(cudaMalloc(&aux.d_s3_snap_last_u, WI_N_STIM_ACTIVE  * sizeof(float)), "cudaMalloc d_s3_snap_last_u");
 
@@ -742,6 +782,7 @@ void ClosedLoopEngine::init(const wi_engine_config_t& config) {
     check_ok(cudaMemsetAsync(aux.d_s3_snap_vpol,   0, WI_N_STIM_ACTIVE  * sizeof(float), stream), "memset d_s3_snap_vpol");
     check_ok(cudaMemsetAsync(aux.d_s3_snap_dc,     0, WI_N_STIM_ACTIVE  * sizeof(float), stream), "memset d_s3_snap_dc");
     check_ok(cudaMemsetAsync(aux.d_s3_snap_temp,   0, WI_N_HEAT_ZONES   * sizeof(float), stream), "memset d_s3_snap_temp");
+    check_ok(cudaMemsetAsync(aux.d_s3_snap_k_est,  0, WI_N_HEAT_ZONES   * sizeof(float), stream), "memset d_s3_snap_k_est");
     check_ok(cudaMemsetAsync(aux.d_s3_snap_dual,   0, WI_CBF_MAX_CONSTR * sizeof(float), stream), "memset d_s3_snap_dual");
     check_ok(cudaMemsetAsync(aux.d_s3_snap_last_u, 0, WI_N_STIM_ACTIVE  * sizeof(float), stream), "memset d_s3_snap_last_u");
 
@@ -832,6 +873,7 @@ void ClosedLoopEngine::destroy() {
         if (aux.d_s3_snap_vpol)   cudaFree(aux.d_s3_snap_vpol);
         if (aux.d_s3_snap_dc)     cudaFree(aux.d_s3_snap_dc);
         if (aux.d_s3_snap_temp)   cudaFree(aux.d_s3_snap_temp);
+        if (aux.d_s3_snap_k_est)  cudaFree(aux.d_s3_snap_k_est);
         if (aux.d_s3_snap_dual)   cudaFree(aux.d_s3_snap_dual);
         if (aux.d_s3_snap_last_u) cudaFree(aux.d_s3_snap_last_u);
 #ifdef _WIN32
@@ -863,6 +905,7 @@ void ClosedLoopEngine::reset(uint32_t seed) {
         if (aux_reset->d_s3_snap_vpol)   cudaMemsetAsync(aux_reset->d_s3_snap_vpol,   0, WI_N_STIM_ACTIVE  * sizeof(float), stream);
         if (aux_reset->d_s3_snap_dc)     cudaMemsetAsync(aux_reset->d_s3_snap_dc,     0, WI_N_STIM_ACTIVE  * sizeof(float), stream);
         if (aux_reset->d_s3_snap_temp)   cudaMemsetAsync(aux_reset->d_s3_snap_temp,   0, WI_N_HEAT_ZONES   * sizeof(float), stream);
+        if (aux_reset->d_s3_snap_k_est)  cudaMemsetAsync(aux_reset->d_s3_snap_k_est,  0, WI_N_HEAT_ZONES   * sizeof(float), stream);
         if (aux_reset->d_s3_snap_dual)   cudaMemsetAsync(aux_reset->d_s3_snap_dual,   0, WI_CBF_MAX_CONSTR * sizeof(float), stream);
         if (aux_reset->d_s3_snap_last_u) cudaMemsetAsync(aux_reset->d_s3_snap_last_u, 0, WI_N_STIM_ACTIVE  * sizeof(float), stream);
     }
@@ -1081,25 +1124,29 @@ int32_t ClosedLoopEngine::step_tick(wi_tick_telemetry_t* out_tel) {
             std::memset(h_stim_io_pinned, 0, static_cast<size_t>(WI_N_STIM_ACTIVE) * sizeof(float));
         }
         if (late_watchdog_trip && is_zap_now != 0 && aux.d_s3_snap_vpol != nullptr) {
-            // Late deadline blowout after Graph 0 ran Stage 3: roll back vpol/dc/temp/dual_warm/last_u
+            // Late deadline blowout after Graph 0 ran Stage 3: roll back vpol/dc/temp/k_est/dual_warm/last_u
             // to passive 1-tick decay (u = 0) and zero d_u_safe.
             const float e_ocp = (cfg.safety.coating == WI_COATING_PEDOT_PSS) ? 0.25f : 0.10f;
             k_s3_rollback_watchdog_passive<<<1, 256, 0, stream>>>(
                 aux.d_s3_snap_vpol,
                 aux.d_s3_snap_dc,
                 aux.d_s3_snap_temp,
+                aux.d_s3_snap_k_est,
                 aux.d_s3_snap_dual,
                 aux.d_s3_snap_last_u,
                 stage2.d_u_nom,
+                stage1.d_mode_rates,
                 plant.d_hw_sense_temp_C,
                 stage3.d_vpol_est,
                 stage3.d_dc_est_nC,
                 stage3.d_temp_est_C,
+                stage3.d_k_est,
                 stage3.d_qp_dual_warm,
                 stage3.d_u_safe,
                 stage3.d_last_u_applied,
                 stage3.d_tel,
-                e_ocp
+                e_ocp,
+                cfg.safety.cbf_rate_ceiling_Hz
             );
             cudaMemcpyAsync(
                 h_s3_tel_pinned, stage3.d_tel,
@@ -2088,6 +2135,7 @@ struct CpuStage3FullState {
     float rs_est_ohm[WI_N_STIM_ACTIVE]{};
     float dc_est_nC[WI_N_STIM_ACTIVE]{};
     float temp_est_C[WI_N_HEAT_ZONES]{};
+    float k_est[WI_N_HEAT_ZONES]{};
     float last_u_applied[WI_N_STIM_ACTIVE]{};
     uint8_t fault_latched[WI_N_STIM_ACTIVE]{};
     float lam_warm[WI_CBF_MAX_CONSTR]{};
@@ -2104,6 +2152,7 @@ static void cpu_stage3_assemble_layer5_constraints(
     const float bias[WI_N_MODES],
     const float adapt[WI_N_MODES],
     const float mode_err[WI_N_MODES],
+    const float k_est[WI_N_HEAT_ZONES],
     float umax[WI_N_STIM_ACTIVE],
     float G[WI_CBF_MAX_CONSTR][WI_N_STIM_ACTIVE],
     float h[WI_CBF_MAX_CONSTR]
@@ -2172,7 +2221,9 @@ static void cpu_stage3_assemble_layer5_constraints(
         const float delta_issf_r = issf_gain * zone_err;
         const float sync_eff     = std::fmax(mode_sync[r], 0.85f * glob_sync);
         const float sync_scale   = std::fmax(0.0f, 1.0f - std::fmax(0.0f, (sync_eff - sync_lo) / sync_span));
-        const float tighten      = std::fmin(sync_scale, sig_scale_r) * glob_sig_scale;
+        const float k_val        = (k_est != nullptr) ? k_est[r] : 0.0f;
+        const float k_scale_z    = std::fmax(0.0f, 1.0f - std::fmax(0.0f, (k_val - 0.20f) / 0.45f));
+        const float tighten      = std::fmin(std::fmin(sync_scale, sig_scale_r), k_scale_z) * glob_sig_scale;
 
         const float drift_brake  = std::fmax(cf - cx, 0.0f);
         const float raw_rhs      = alpha_cbf * (r_ceil - cx) - drift_brake - delta_issf_r;
@@ -2185,6 +2236,13 @@ static void cpu_stage3_assemble_layer5_constraints(
             h[1 + r]       = rhs_r;
             zone_infeas[r] = 0;
         }
+    }
+
+    int32_t n_infeas = 0;
+    for (int r = 0; r < Z; ++r) n_infeas += (zone_infeas[r] != 0) ? 1 : 0;
+    if (n_infeas >= 3) {
+        h[0] = std::fmax(scfg.max_return_current_uA, 0.0f)
+             * std::fmax(0.25f, 1.0f - 0.15f * static_cast<float>(n_infeas - 2));
     }
 
     for (int j = 0; j < M; ++j) {
@@ -2413,7 +2471,7 @@ static float cpu_stage3_full_5layer_once(
     float G[K][M];
     float h[K];
     cpu_stage3_assemble_layer5_constraints(
-        scfg, modes, mode_sync, glob_sync, sigma_max, A, B, bias, adapt, mode_err, umax, G, h
+        scfg, modes, mode_sync, glob_sync, sigma_max, A, B, bias, adapt, mode_err, st.k_est, umax, G, h
     );
 
     // Layer 5c: Solve 17-constraint preconditioned FISTA + safeguarded 1D coordinate polish QP
@@ -2455,7 +2513,24 @@ static float cpu_stage3_full_5layer_once(
         }
         t_next[z] = tn;
     }
-    for (int z = 0; z < Z; ++z) st.temp_est_C[z] = t_next[z];
+    for (int z = 0; z < Z; ++z) {
+        st.temp_est_C[z] = t_next[z];
+        const int zx = z & 3;
+        const int zy = z >> 2;
+        const int m0 = (zy * 2) * 8 + (zx * 2);
+        const float r_mean_z = 0.25f * (modes[m0] + modes[m0 + 1] + modes[m0 + 8] + modes[m0 + 9]);
+        const float r_max_z  = std::fmax(std::fmax(modes[m0], modes[m0 + 1]),
+                                         std::fmax(modes[m0 + 8], modes[m0 + 9]));
+        const float r_z_eff  = 0.50f * r_mean_z + 0.50f * r_max_z;
+        const float r_k0     = std::fmax(scfg.cbf_rate_ceiling_Hz + 6.0f, 1.0f);
+        const float r_norm   = r_z_eff / r_k0;
+        const float r2_v     = r_norm * r_norm;
+        const float r4_v     = r2_v * r2_v;
+        const float j_in     = (4.5f * r4_v) / (1.0f + r4_v);
+        const float k_prev   = st.k_est[z];
+        const float j_out    = (2.6f * k_prev) / (0.25f + k_prev) + (k_prev / 1.50f);
+        st.k_est[z]          = std::fmin(std::fmax(k_prev + kDtSec * (j_in - j_out), 0.0f), 2.5f);
+    }
 
     return worst;
 }
@@ -2587,7 +2662,8 @@ int32_t measure_portability_profile_cuda(
             TdmSlotFlags sf = compute_tdm_slot_flags(i % tdm, tdm);
             eng->stage2.enqueue_step(
                 eng->stream, eng->stage1.d_mode_rates, eng->stage3.d_u_safe,
-                static_cast<int32_t>(eng->cfg.mode), sf.s2_is_zap_applied, sf.s2_is_zap_next
+                static_cast<int32_t>(eng->cfg.mode), sf.s2_is_zap_applied, sf.s2_is_zap_next,
+                eng->stage1.d_samples_since_pulse, tdm
             );
         }
     }) / static_cast<double>(profile_ticks);
@@ -2712,6 +2788,7 @@ int32_t measure_portability_profile_cuda(
                 cudaMemsetAsync(s3_probe.d_vpol_est,       0, WI_N_STIM_ACTIVE  * sizeof(float),   eng->stream);
                 cudaMemsetAsync(s3_probe.d_dc_est_nC,      0, WI_N_STIM_ACTIVE  * sizeof(float),   eng->stream);
                 cudaMemsetAsync(s3_probe.d_temp_est_C,     0, WI_N_HEAT_ZONES   * sizeof(float),   eng->stream);
+                cudaMemsetAsync(s3_probe.d_k_est,          0, WI_N_HEAT_ZONES   * sizeof(float),   eng->stream);
                 cudaMemsetAsync(s3_probe.d_fault_latched,  0, WI_N_STIM_ACTIVE  * sizeof(uint8_t), eng->stream);
                 cudaMemsetAsync(s3_probe.d_qp_dual_warm,   0, WI_CBF_MAX_CONSTR * sizeof(float),   eng->stream);
                 cudaMemsetAsync(s3_probe.d_last_u_applied, 0, WI_N_STIM_ACTIVE  * sizeof(float),   eng->stream);
@@ -2894,9 +2971,10 @@ int32_t measure_portability_profile_cuda(
             umin[j] = 0.0f;
             umax[j] = u_box_hi_7;
         }
+        float k_est_zero[WI_N_HEAT_ZONES]{};
         cpu_stage3_assemble_layer5_constraints(
             eng->cfg.safety, modes, mode_sync, glob_sync, 0.72f,
-            A_mat, B_mat, bias, adapt, mode_err, umax, G_shared, h_shared
+            A_mat, B_mat, bias, adapt, mode_err, k_est_zero, umax, G_shared, h_shared
         );
 
         // (7a) QP-Only Warmup & Measurement on the exact shared sparse B-derived (G, h)

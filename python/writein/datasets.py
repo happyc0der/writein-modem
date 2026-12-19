@@ -1413,9 +1413,9 @@ def _plot_real_dataset_comparison(
     ax.set_title("Closed-Loop Latency Audit (Green <= 2.0 ms; Amber/Red > 2.0 ms)", fontsize=9.2)
     for rect, val in zip(bars, lat_vals):
         cx_bar = rect.get_x() + rect.get_width() / 2
-        if 1.15 <= val <= 2.8:
+        if 1.00 <= val <= 2.8:
             ax.text(cx_bar, val * 0.58, f"{val:.2f} ms", ha="center", va="center", color="#0d1117", fontweight="bold", fontsize=8.0)
-        elif val < 1.15:
+        elif val < 1.00:
             ax.text(cx_bar, val * 1.12, f"{val:.2f} ms", ha="center", va="bottom", color="#c9d1d9", fontsize=8.0)
         else:
             ax.text(cx_bar, val * 1.25, f"{val:.1f} ms", ha="center", va="bottom", color="#c9d1d9", fontsize=8.0)

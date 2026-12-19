@@ -2,7 +2,7 @@ writein-modem Linux CUDA Strict IEEE-754 PTX Safety Audit
 GPU compute_cap: 8.9 (CMAKE_CUDA_ARCHITECTURES=89)
 
 === build_16k/CMakeFiles/writein_core.dir/src/stage3_cbf.cu.o ===
-  total_ptx_lines : 17546
+  total_ptx_lines : 17891
   .ftz_count      : 0
   .approx_count   : 0
   status          : PASS
@@ -12,7 +12,7 @@ GPU compute_cap: 8.9 (CMAKE_CUDA_ARCHITECTURES=89)
     ELF file    1: stage3_cbf.sm_89.cubin
 
 === build_16k/CMakeFiles/writein_core.dir/src/pipeline_graph.cu.o ===
-  total_ptx_lines : 913
+  total_ptx_lines : 1065
   .ftz_count      : 0
   .approx_count   : 0
   status          : PASS

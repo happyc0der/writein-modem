@@ -866,37 +866,57 @@ def _plot_capacity_pareto(
         label=f"SHIELDED_CBF Default {def_ceil_hz:.0f} Hz ({r2_cb_def.safe_bits_per_s:.1f} b/s)",
     )
 
-    breach_idx = 0
+    # Place all low-seizure (<5%) labels in a clean, non-overlapping vertical column
+    # (sorted high -> low MI) with thin leader lines so zero text collides near x=0%.
+    low_label_entries: list[tuple[float, CapacityPoint, str, str, bool]] = []
     for p in cbf_ordered:
-        is_def = p is r2_cb_def
-        is_safe = p.seizure_trial_pct < 5.0
-        if is_def:
+        if p.seizure_trial_pct < 5.0:
+            is_def = p is r2_cb_def
+            if is_def:
+                lbl = f"CBF {def_ceil_hz:.0f} Hz [Default] ({p.safe_bits_per_s:.1f} b/s, 0% seiz)"
+                low_label_entries.append((p.safe_bits_per_s, p, lbl, "#f2cc60", True))
+            else:
+                lbl = f"{p.label} ({p.safe_bits_per_s:.1f} b/s, 0% seiz)"
+                low_label_entries.append((p.safe_bits_per_s, p, lbl, GREEN, True))
+    for p_ol in ol_low:
+        if p_ol.open_loop_uA == 5.0:
+            continue
+        r1_match = r1_ol2 if p_ol.open_loop_uA == 2.0 else r1_ol4
+        lbl = f"{p_ol.label}: {p_ol.safe_bits_per_s:.1f} b/s (R1: {r1_match.safe_bits_per_s:.1f})"
+        low_label_entries.append((p_ol.safe_bits_per_s, p_ol, lbl, CYAN, False))
+    for p_src in src_pts:
+        if p_src.seizure_trial_pct < 5.0:
+            is_src_28 = (p_src.cbf_rate_ceiling_Hz is not None and p_src.cbf_rate_ceiling_Hz < 30.0)
+            src_tag = "SRC 28 Hz" if is_src_28 else "SIMPLE_RATE_CLAMP (38 Hz)"
+            lbl = f"{src_tag} ({p_src.safe_bits_per_s:.1f} b/s, 0% seiz)"
+            low_label_entries.append((p_src.safe_bits_per_s, p_src, lbl, PURPLE, True))
+    for p_um in um_pts:
+        if p_um.seizure_trial_pct < 5.0:
+            lbl = f"UNSHIELDED_MPC ({p_um.safe_bits_per_s:.1f} b/s, pk={p_um.peak_mode_rate_Hz:.0f} Hz)"
+            low_label_entries.append((p_um.safe_bits_per_s, p_um, lbl, "#f0883e", False))
+
+    low_label_entries.sort(key=lambda e: (-e[0], e[2]))
+    n_low = len(low_label_entries)
+    if n_low > 0:
+        y_top = 45.2
+        y_bot = max(14.0, y_top - 3.6 * (n_low - 1))
+        ys_slot = np.linspace(y_top, y_bot, n_low)
+        for (_, p_e, lbl_e, col_e, is_bold), y_txt in zip(low_label_entries, ys_slot):
             ax.annotate(
-                f"CBF {def_ceil_hz:.0f} Hz [Default]\n({p.safe_bits_per_s:.1f} b/s, {p.seizure_trial_pct:.0f}% seiz)",
-                (p.seizure_trial_pct, p.safe_bits_per_s),
-                textcoords="offset points",
-                xytext=(24, 18) if is_safe else (-26, 22),
-                color="#f2cc60",
-                fontsize=7.0,
-                fontweight="bold",
-                ha="left" if is_safe else "right",
-                va="center",
-                arrowprops=dict(arrowstyle="->", color="#f2cc60", lw=0.95),
-            )
-        elif is_safe:
-            ax.annotate(
-                f"{p.label} ({p.safe_bits_per_s:.1f} b/s, 0% seiz)",
-                (p.seizure_trial_pct, p.safe_bits_per_s),
-                textcoords="offset points",
-                xytext=(16, 16),
-                color=GREEN,
-                fontsize=7.0,
-                fontweight="bold",
+                lbl_e,
+                (p_e.seizure_trial_pct, p_e.safe_bits_per_s),
+                xytext=(16.5, float(y_txt)),
+                color=col_e,
+                fontsize=6.35,
+                fontweight="bold" if is_bold else "normal",
                 ha="left",
                 va="center",
-                arrowprops=dict(arrowstyle="->", color=GREEN, lw=0.85, alpha=0.90),
+                arrowprops=dict(arrowstyle="-", color=col_e, lw=0.70, alpha=0.80),
             )
-        else:
+
+    breach_idx = 0
+    for p in cbf_ordered:
+        if p.seizure_trial_pct >= 5.0:
             if p.seizure_trial_pct < 80.0:
                 dx_b, dy_b, ha_b = (-6, 24, "right")
             else:
@@ -913,32 +933,11 @@ def _plot_capacity_pareto(
                 va="bottom",
                 arrowprops=dict(arrowstyle="->", color="#f0883e", lw=0.80, alpha=0.85),
             )
-
-    for p_ol in ol_low:
-        if p_ol.open_loop_uA == 5.0:
-            continue
-        r1_match = r1_ol2 if p_ol.open_loop_uA == 2.0 else r1_ol4
-        dx, dy = (16, 4) if p_ol.open_loop_uA == 4.0 else (16, -8)
-        ax.annotate(
-            f"{p_ol.label}: {p_ol.safe_bits_per_s:.1f} b/s (R1: {r1_match.safe_bits_per_s:.1f})",
-            (p_ol.seizure_trial_pct, p_ol.safe_bits_per_s),
-            textcoords="offset points",
-            xytext=(dx, dy),
-            color=CYAN,
-            fontsize=6.7,
-            ha="left",
-            va="center",
-            arrowprops=dict(arrowstyle="-", color=CYAN, lw=0.75, alpha=0.80),
-        )
-
-    if src_pts:
-        for p_src in src_pts:
+    for p_src in src_pts:
+        if p_src.seizure_trial_pct >= 5.0:
             is_src_28 = (p_src.cbf_rate_ceiling_Hz is not None and p_src.cbf_rate_ceiling_Hz < 30.0)
             src_tag = "SRC 28 Hz" if is_src_28 else "SIMPLE_RATE_CLAMP (38 Hz)"
-            if p_src.seizure_trial_pct < 40.0:
-                xy_off, ha_s = ((18, -18), "left") if is_src_28 else ((14, 18), "left")
-            else:
-                xy_off, ha_s = ((-14, 24), "right") if is_src_28 else ((-14, 34), "right")
+            xy_off, ha_s = ((-14, 24), "right") if is_src_28 else ((-14, 34), "right")
             ax.annotate(
                 f"{src_tag} ({p_src.safe_bits_per_s:.1f} b/s, {p_src.seizure_trial_pct:.0f}% seiz)",
                 (p_src.seizure_trial_pct, p_src.safe_bits_per_s),
@@ -952,23 +951,38 @@ def _plot_capacity_pareto(
                 arrowprops=dict(arrowstyle="->", color=PURPLE, lw=0.85),
             )
 
-    hi_min_seiz = min(p.seizure_trial_pct for p in ol_hi + sc_pts + um_pts)
-    hi_max_seiz = max(p.seizure_trial_pct for p in ol_hi + sc_pts + um_pts)
+    hi_only_pts = ol_hi + sc_pts
+    hi_min_seiz = min(p.seizure_trial_pct for p in hi_only_pts)
+    hi_max_seiz = max(p.seizure_trial_pct for p in hi_only_pts)
     ax.annotate(
-        f"OL 8–20 uA, STATIC_CLAMP &\nUNSHIELDED_MPC:\n{hi_min_seiz:.0f}–{hi_max_seiz:.0f}% seizures",
+        f"OL 8–20 uA & STATIC_CLAMP:\n{hi_min_seiz:.1f}–{hi_max_seiz:.1f}% seizures",
         xy=(98.0, 1.2),
-        xytext=(36.0, 14.0),
+        xytext=(68.0, 13.0),
         color=RED,
-        fontsize=6.9,
+        fontsize=6.8,
         ha="center",
         va="center",
         arrowprops=dict(arrowstyle="->", color=RED, lw=1.0, connectionstyle="arc3,rad=0.14"),
         bbox=dict(boxstyle="round,pad=0.28", facecolor=BG_FIG, edgecolor=RED, alpha=0.93),
     )
+    for p_um in um_pts:
+        if p_um.seizure_trial_pct >= 5.0:
+            ax.annotate(
+                f"UNSHIELDED_MPC ({p_um.safe_bits_per_s:.1f} b/s, {p_um.seizure_trial_pct:.0f}% seiz)",
+                (p_um.seizure_trial_pct, p_um.safe_bits_per_s),
+                textcoords="offset points",
+                xytext=(-18, 28),
+                color=RED,
+                fontsize=6.4,
+                ha="right",
+                va="center",
+                arrowprops=dict(arrowstyle="->", color=RED, lw=0.80, alpha=0.85),
+            )
 
     theo_max = float(np.log2(len(symbol_names)) / (r2_pts[0].symbol_duration_ms * 1e-3))
-    null_mean = float(np.mean([p.shuffle_null_bits_per_s_mean for p in r2_pts]))
-    ax.axhline(0.0, color=TEXT_DIM, ls="--", lw=1.05, label=f"20x Shuffle Null (mean={null_mean:+.2f} b/s)")
+    non_seiz_pts = [p for p in r2_pts if p.seizure_trial_pct < 5.0]
+    null_mean = float(np.mean([p.shuffle_null_bits_per_s_mean for p in (non_seiz_pts or r2_pts)]))
+    ax.axhline(0.0, color=TEXT_DIM, ls="--", lw=1.05, label=f"20x Shuffle Null (non-seized mean={null_mean:+.2f} b/s)")
     ax.axhline(theo_max, color=BLUE, ls=":", lw=1.0, alpha=0.70, label=f"Theoretical Max ({theo_max:.1f} b/s)")
 
     ax.set_xlim(-5.0, 108.0)
@@ -1076,7 +1090,7 @@ def _plot_capacity_pareto(
             bar_cols.append(AMBER)
         elif p.mode == "UNSHIELDED_MPC":
             f_labels.append("Unsh.\nMPC")
-            bar_cols.append(RED)
+            bar_cols.append("#f0883e")  # Orange (reserve RED strictly for Focal Seizure bars!)
         elif p.mode == "SIMPLE_RATE_CLAMP":
             f_labels.append("Simple\nClamp")
             bar_cols.append(PURPLE)

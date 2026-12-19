@@ -211,6 +211,7 @@ __global__ void stage2_init_model_kernel(
 __global__ void stage2_listen_accum_kernel(
     const float* __restrict__ d_demixed_modes,
     const float* __restrict__ d_applied_u,
+    const int32_t* __restrict__ d_samples_since_pulse,
     float* __restrict__ d_rate_accum,
     float* __restrict__ d_prev_u
 ) {
@@ -221,7 +222,11 @@ __global__ void stage2_listen_accum_kernel(
     __shared__ float s_warp_u[4];
 
     // 1. Accumulate clean post-pulse demixed mode rates into d_rate_accum[0..63]
-    if (tid < WI_N_MODES) {
+    //    only after the 3.0 ms causal ERAASR artifact-hold window has cleared.
+    const int32_t ssp_after = (d_samples_since_pulse != nullptr)
+        ? d_samples_since_pulse[0]
+        : 1000000;
+    if (tid < WI_N_MODES && ssp_after > WI_CAUSAL_ERAASR_LEN) {
         const float r_curr = (d_demixed_modes != nullptr)
                              ? sanitize_float(d_demixed_modes[tid], 0.0f, 300.0f, 0.0f)
                              : 0.0f;
@@ -267,6 +272,7 @@ void stage2_rls_update_kernel(
     const float* __restrict__ d_demixed_modes,
     const float* __restrict__ d_applied_u,
     float rls_forgetting,
+    int32_t tdm_period_ticks,
     float* __restrict__ d_A,
     float* __restrict__ d_B,
     float* __restrict__ d_bias,
@@ -408,19 +414,22 @@ void stage2_rls_update_kernel(
     }
     __syncthreads();
 
+    const float dt_scale = fminf(fmaxf(static_cast<float>(tdm_period_ticks) * 0.05f, 0.25f), 2.0f);
+
     // 3. Update per-mode one-sided positive disturbance bound d_mode_err_ema[m].
-    //    Asymmetric attack (0.25/0.75) / decay (0.90/0.10) EMA: tracks hyperexcitability onset
+    //    Asymmetric attack (0.25/0.75) / dt-scaled decay EMA: tracks hyperexcitability onset
     //    within 2-3 Zaps while rejecting single-tick Poisson outliers and boot-warmup cold start
     //    (s_r_prev < 1.5 Hz on first Zap). For upper-barrier safety h(x) = r_ceil - c^T x >= 0,
     //    only positive unmodeled excitation (r_curr > pred) threatens the barrier.
     if (tid < WI_N_MODES) {
         const float pos_e   = fminf(fmaxf(s_err[tid], 0.0f), 100.0f);
         const float prev_me = sanitize_float(d_mode_err_ema[tid], 0.0f, 100.0f, 0.5f);
+        const float dec_w   = 1.0f - 0.10f * dt_scale;
         const float next_me = (s_r_prev[tid] < 1.5f)
                               ? prev_me
                               : ((pos_e > prev_me)
                                     ? (0.75f * prev_me + 0.25f * pos_e)
-                                    : (0.90f * prev_me + 0.10f * pos_e));
+                                    : (dec_w * prev_me + (1.0f - dec_w) * pos_e));
         d_mode_err_ema[tid] = sanitize_float(next_me, 0.0f, 100.0f, 0.5f);
     }
 
@@ -450,7 +459,7 @@ void stage2_rls_update_kernel(
     // while keeping A_t responsive during hyperexcitability.
     const bool mode_calm     = (s_r_curr[row] < 22.0f && s_r_prev[row] < 22.0f);
     const float boot_gate    = (s_r_prev[row] < 1.5f) ? 0.0f : 1.0f;
-    const float a_reg        = mode_calm ? 0.008f : ((fabsf(raw_err) < 3.0f) ? 0.001f : 0.0f);
+    const float a_reg        = mode_calm ? (0.008f * dt_scale) : ((fabsf(raw_err) < 3.0f) ? 0.001f : 0.0f);
     const float a_off_extra  = (s_r_curr[row] < 25.0f && fabsf(raw_err) < 5.0f) ? 0.002f : 0.0f;
     const float step_a_d     = (0.45f * e_clip) * inv_denom * boot_gate;
     const float step_a_n     = (0.35f * e_clip) * inv_denom * boot_gate;
@@ -562,7 +571,9 @@ void stage2_rls_update_kernel(
     // 6. Smooth [0, 1] habituation tracker + Zap-cadence state roll + exact next-Zap latch
     if (tid < WI_N_MODES) {
         const float exc_over_base = fmaxf(s_r_curr[tid] - kAdaptRateFloor, 0.0f);
-        const float a_next = kRhoAdapt * s_a_prev[tid] + kEtaAdapt * exc_over_base;
+        const float rho_adapt = 1.0f - (1.0f - kRhoAdapt) * dt_scale;
+        const float eta_adapt = kEtaAdapt * dt_scale;
+        const float a_next = rho_adapt * s_a_prev[tid] + eta_adapt * exc_over_base;
         d_adapt[tid]      = sanitize_float(a_next, 0.0f, 1.0f, 0.0f);
         d_prev_rates[tid] = s_r_curr[tid];
         d_rate_accum[tid] = kAccumSentinel; // Start fresh inter-zap accumulation on next listen tick
@@ -1211,7 +1222,9 @@ void Stage2MPC::enqueue_step(
     const float* d_applied_u,
     int32_t mode_enum,
     int32_t is_zap_applied,
-    int32_t is_zap_next
+    int32_t is_zap_next,
+    const int32_t* d_samples_since_pulse,
+    int32_t tdm_period_ticks
 ) {
     if (is_zap_applied != 0) {
         // 1. Zap-cadence RLS update (B >= 0, 3x3 A_t, per-mode ISSf error, habituation)
@@ -1219,6 +1232,7 @@ void Stage2MPC::enqueue_step(
             d_demixed_modes,
             d_applied_u,
             cfg.rls_forgetting,
+            tdm_period_ticks,
             d_A,
             d_B,
             d_bias,
@@ -1241,6 +1255,7 @@ void Stage2MPC::enqueue_step(
         stage2_listen_accum_kernel<<<1, 128, 0, stream>>>(
             d_demixed_modes,
             d_applied_u,
+            d_samples_since_pulse,
             d_rate_accum,
             d_prev_u
         );

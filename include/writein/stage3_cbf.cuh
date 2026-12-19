@@ -34,6 +34,7 @@ struct Stage3SafetyShield {
     float* d_rs_est_ohm{nullptr};    // [WI_N_STIM_ACTIVE] causally tracked electrode impedance R_s (Ohm)
     float* d_dc_est_nC{nullptr};     // [WI_N_STIM_ACTIVE] tracked residual charge imbalance (nC)
     float* d_temp_est_C{nullptr};    // [WI_N_HEAT_ZONES] 16-zone conservative bioheat estimate (deg C)
+    float* d_k_est{nullptr};         // [WI_N_HEAT_ZONES] 16-zone slow extracellular-K+ proxy state
     uint8_t* d_fault_latched{nullptr}; // [WI_N_STIM_ACTIVE] causally latched open/short channel faults
     float* d_qp_dual_warm{nullptr};  // [WI_CBF_MAX_CONSTR] warm-started dual multipliers
     float* d_u_safe{nullptr};        // [WI_N_STIM_ACTIVE] verified safe stim output u* (uA)

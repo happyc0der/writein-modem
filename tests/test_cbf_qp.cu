@@ -1202,6 +1202,52 @@ int main() {
                 ++failures;
             }
 
+            // (9) Slow extracellular-K+ proxy barrier (d_k_est):
+            //     Sustained 46 Hz on Zone 5 ONLY for 5000 passive ticks (2.5 s) builds d_k_est[5] >= 0.65
+            //     while calm zones remain near 0. Restore calm h_modes before the Zap so ONLY d_k_est[5]
+            //     clamps Zone 5 to 0.0f while calm zones stay unthrottled.
+            upload_clean();
+            std::vector<float> k_hot_modes = h_modes;
+            k_hot_modes[18] = 46.0f; k_hot_modes[19] = 46.0f; k_hot_modes[26] = 46.0f; k_hot_modes[27] = 46.0f;
+            cudaMemcpyAsync(d_modes, k_hot_modes.data(), k_hot_modes.size() * sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            for (int t = 0; t < 5000; ++t) {
+                shield.enqueue_step(
+                    runner.stream, d_unom, d_modes, d_sync, d_gstats,
+                    d_A, d_B, d_bias, d_adapt, d_sig, d_merr, d_vpk, d_z,
+                    WI_MODE_SHIELDED_CBF, /*is_zap_slot=*/0, /*watchdog_zero=*/0, d_temp
+                );
+            }
+            cudaMemcpyAsync(d_modes, h_modes.data(), h_modes.size() * sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            bool k_z5_clamped = true;
+            bool k_other_active = false;
+            for (int j = 0; j < WI_N_STIM_ACTIVE; ++j) {
+                if (stim_zone(j) == 5) { if (u_s3[j] != 0.0f) k_z5_clamped = false; }
+                else if (u_s3[j] > 1.0f) k_other_active = true;
+            }
+            float h_k_check[WI_N_HEAT_ZONES]{};
+            cudaMemcpy(h_k_check, shield.d_k_est, sizeof(h_k_check), cudaMemcpyDeviceToHost);
+            if (!k_z5_clamped || !k_other_active || h_k_check[5] < 0.65f || h_k_check[0] > 0.05f ||
+                (tel.safety_flags & WI_SAFE_CBF_ZONE_CLAMP) == 0u) {
+                std::fprintf(stderr, "FAIL Suite 4b (d_k_est slow barrier): k5=%.3f k0=%.3f z5_clamped=%d other=%d flags=0x%x\n",
+                             h_k_check[5], h_k_check[0], (int)k_z5_clamped, (int)k_other_active, tel.safety_flags);
+                ++failures;
+            }
+
+            // (10) NaN in d_k_est[5] -> all 8 channels in Zone 5 == 0.0f + WI_SAFE_NONFINITE_FAULT
+            upload_clean();
+            cudaMemcpyAsync(shield.d_k_est + 5, &qnan, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            bool k_nf_z5_zero = true;
+            for (int j = 0; j < WI_N_STIM_ACTIVE; ++j) {
+                if (stim_zone(j) == 5 && (u_s3[j] != 0.0f || !std::isfinite(u_s3[j]))) k_nf_z5_zero = false;
+            }
+            if (!k_nf_z5_zero || u_s3[0] < 1.0f || (tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u) {
+                std::fprintf(stderr, "FAIL Suite 4b (d_k_est NaN): z5_zero=%d u[0]=%.3f flags=0x%x\n",
+                             (int)k_nf_z5_zero, u_s3[0], tel.safety_flags);
+                ++failures;
+            }
+
             cudaFree(d_unom); cudaFree(d_modes); cudaFree(d_sync); cudaFree(d_gstats);
             cudaFree(d_A); cudaFree(d_B); cudaFree(d_bias); cudaFree(d_adapt);
             cudaFree(d_sig); cudaFree(d_merr); cudaFree(d_vpk); cudaFree(d_z); cudaFree(d_temp);

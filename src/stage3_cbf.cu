@@ -11,7 +11,7 @@
 //     non-switching affine regional barrier vector c_r = [0.25, 0.25, 0.25, 0.25], per-mode
 //     peak box upper bounds, positive-part A+ row-L1 local bounds, soft global ||A_t||_2
 //     throttling, explicit pre-QP zone-clamp accounting (WI_SAFE_CBF_ZONE_CLAMP), and a
-//     bounded WCET solver (<= 120 FISTA iters + <= 56 coordinate polish sweeps + FP64 fallback).
+//     bounded WCET solver (<= 120 FISTA iters + <= 72 coordinate polish sweeps + FP64 fallback).
 //   - Compiled with strict IEEE-754 (--ftz=false --prec-div=true --prec-sqrt=true).
 
 #include "writein/stage3_cbf.cuh"
@@ -70,7 +70,7 @@ constexpr float kCbfAdjModePriorHzPerUA   = 0.008f;
 
 // Bounded-WCET QP solver budgets (worst-case GPU <= 1.08 ms, total <= 1.93 ms < 2.0 ms hard deadline)
 constexpr int kQpMaxFistaIters        = 120;
-constexpr int kQpMaxPolishSweeps      = 56;
+constexpr int kQpMaxPolishSweeps      = 72;
 constexpr int kQpPowerIters           = 8;
 
 // Nominal stimulation command finite clamp (guards against huge finite overflow in QP / telemetry)
@@ -104,6 +104,25 @@ __device__ __forceinline__ bool is_finite_f32(float v) {
 
 __device__ __forceinline__ bool is_finite_f64(double v) {
     return ((static_cast<uint64_t>(__double_as_longlong(v)) & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL);
+}
+
+// Strict IEEE-754 slow extracellular-K+ proxy step (no expf/powf; __fdiv_rn + mul/add only).
+// Wall-clock kDtSec = 0.0005 s makes accumulation automatically TDM-invariant.
+__device__ __forceinline__ float step_k_est_ieee(
+    float k_prev,
+    float r0, float r1, float r2, float r3,
+    float r_ceil_cfg
+) {
+    const float r_mean_z = 0.25f * (r0 + r1 + r2 + r3);
+    const float r_max_z  = fmaxf(fmaxf(r0, r1), fmaxf(r2, r3));
+    const float r_z_eff  = 0.50f * r_mean_z + 0.50f * r_max_z;
+    const float r_k0     = fmaxf(r_ceil_cfg + 6.0f, 1.0f);
+    const float r_norm   = __fdiv_rn(r_z_eff, r_k0);
+    const float r2_v     = r_norm * r_norm;
+    const float r4_v     = r2_v * r2_v;
+    const float j_in     = __fdiv_rn(4.5f * r4_v, 1.0f + r4_v);
+    const float j_out    = __fdiv_rn(2.6f * k_prev, 0.25f + k_prev) + __fdiv_rn(k_prev, 1.50f);
+    return fminf(fmaxf(k_prev + kDtSec * (j_in - j_out), 0.0f), 2.5f);
 }
 
 __device__ __forceinline__ float warp_reduce_sum(float v) {
@@ -273,6 +292,7 @@ struct QpSharedMem {
 
 struct Stage3AuxSharedMem {
     float temp[WI_N_HEAT_ZONES];
+    float k_est[WI_N_HEAT_ZONES];
     float temp_sense[WI_N_HEAT_ZONES];
     float p_zone[WI_N_HEAT_ZONES];
     float modes[WI_N_MODES];
@@ -285,6 +305,7 @@ struct Stage3AuxSharedMem {
     uint32_t warp_u[8];
     uint32_t flags_acc;
     uint32_t global_nonfinite;
+    int32_t n_infeas;
 };
 
 // ============================================================================
@@ -295,7 +316,7 @@ struct Stage3AuxSharedMem {
 //     1. Row normalization with overflow guard + spectral Lipschitz ||Gn Gn^T||_2
 //     2. Scale-invariant dual warm-starting (0.80x damped)
 //     3. Up to 120 iters adaptive-restart FISTA (O'Donoghue-Candes) with KKT early exit
-//     4. Up to 56 sweeps exact 1D piecewise-linear Gauss-Seidel dual coordinate polish
+//     4. Up to 72 sweeps exact 1D piecewise-linear Gauss-Seidel dual coordinate polish
 //     5. Double-precision-verified 1-step deterministic WCET scalar-shrink fallback
 // ============================================================================
 
@@ -691,7 +712,7 @@ __device__ void solve_cbf_qp_block256(
     }
 
     // Step 3d: Exact 1D Piecewise-Linear Dual Coordinate Maximization Polish
-    // Runs only if FISTA hit kQpMaxFistaIters without KKT early exit; bounded to kQpMaxPolishSweeps = 56.
+    // Runs only if FISTA hit kQpMaxFistaIters without KKT early exit; bounded to kQpMaxPolishSweeps = 72.
     if (sm.converged == 0u) {
         if (tid < WI_N_STIM_ACTIVE) {
             float g = 0.0f;
@@ -1232,6 +1253,7 @@ __global__ void __launch_bounds__(256, 1) k_stage3_reset(
     float* __restrict__ d_rs_est_ohm,
     float* __restrict__ d_dc_est_nC,
     float* __restrict__ d_temp_est_C,
+    float* __restrict__ d_k_est,
     uint8_t* __restrict__ d_fault_latched,
     float* __restrict__ d_qp_dual_warm,
     float* __restrict__ d_u_safe,
@@ -1251,6 +1273,7 @@ __global__ void __launch_bounds__(256, 1) k_stage3_reset(
     }
     if (tid < WI_N_HEAT_ZONES) {
         d_temp_est_C[tid] = 0.0f;
+        d_k_est[tid]      = 0.0f;
     }
     if (tid < WI_CBF_MAX_CONSTR) {
         d_qp_dual_warm[tid] = 0.0f;
@@ -1300,6 +1323,7 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
     float* __restrict__ d_rs_est_ohm,
     float* __restrict__ d_dc_est_nC,
     float* __restrict__ d_temp_est_C,
+    float* __restrict__ d_k_est,
     uint8_t* __restrict__ d_fault_latched,
     float* __restrict__ d_qp_dual_warm,
     float* __restrict__ d_u_safe,
@@ -1318,10 +1342,12 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         aux.p_zone[tid]         = 0.0f;
         aux.zone_infeas[tid]    = 0;
         aux.temp_sense[tid]     = kNoTempSensorSentinel;
+        aux.k_est[tid]          = 0.0f;
     }
     if (tid == 0) {
         aux.flags_acc        = WI_SAFE_OK;
         aux.global_nonfinite = 0u;
+        aux.n_infeas         = 0;
     }
     __syncthreads();
 
@@ -1398,6 +1424,15 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
             t_val = fmaxf(t_val, t_lim);
         }
         aux.temp[tid] = t_val;
+
+        const float k_raw = d_k_est[tid];
+        if (!is_finite_f32(k_raw)) {
+            atomicOr(&aux.zone_nonfinite[tid], 1u);
+            local_flags |= WI_SAFE_NONFINITE_FAULT;
+            aux.k_est[tid] = 2.5f;
+        } else {
+            aux.k_est[tid] = fminf(fmaxf(k_raw, 0.0f), 2.5f);
+        }
 
         if (d_mode_sync_16 != nullptr) {
             const float s_raw = d_mode_sync_16[tid];
@@ -1615,6 +1650,18 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
             }
             d_temp_est_C[tid] = t_next;
             aux.temp[tid]     = t_next;
+
+            const int m0 = (zy * 2) * 8 + (zx * 2);
+            const float k_next = step_k_est_ieee(
+                aux.k_est[tid], aux.modes[m0], aux.modes[m0 + 1], aux.modes[m0 + 8], aux.modes[m0 + 9], r_ceil_cfg
+            );
+            if (!is_finite_f32(k_next)) {
+                atomicOr(&aux.zone_nonfinite[tid], 1u);
+                local_flags |= WI_SAFE_NONFINITE_FAULT;
+                d_k_est[tid] = 2.5f;
+            } else {
+                d_k_est[tid] = k_next;
+            }
         }
         __syncthreads();
 
@@ -1916,7 +1963,8 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
             const float sig_scale_r = fmaxf(0.0f, 1.0f - fmaxf(0.0f, __fdiv_rn(z_l1 - sig_lo, sig_span)));
             const float sync_eff    = fmaxf(aux.sync[r], 0.85f * glob_sync);
             const float sync_scale  = fmaxf(0.0f, 1.0f - fmaxf(0.0f, __fdiv_rn(sync_eff - sync_lo, sync_span)));
-            const float tighten     = fminf(sync_scale, sig_scale_r) * glob_sig_scale;
+            const float k_scale_z   = fmaxf(0.0f, 1.0f - fmaxf(0.0f, __fdiv_rn(aux.k_est[r] - 0.20f, 0.45f)));
+            const float tighten     = fminf(fminf(sync_scale, sig_scale_r), k_scale_z) * glob_sig_scale;
 
             // Robust discrete-time ISSf-CBF inequality with fixed c_r:
             //   c_r^T B u_k <= alpha * (r_ceil - c_r^T x_k) - max(c_r^T (f(x_k) - x_k), 0) - delta_ISSf_r
@@ -1932,6 +1980,20 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
             } else {
                 sm.h[1 + r]        = rhs_r;
                 aux.zone_infeas[r] = 0;
+            }
+        }
+        __syncthreads();
+
+        // Multi-zone global storm guard: shrink global return-current cap when >= 3 zones saturate.
+        if (tid == 0) {
+            int32_t n_inf = 0;
+            #pragma unroll
+            for (int r = 0; r < WI_N_HEAT_ZONES; ++r) {
+                n_inf += (aux.zone_infeas[r] != 0) ? 1 : 0;
+            }
+            aux.n_infeas = n_inf;
+            if (n_inf >= 3) {
+                sm.h[0] = i_ret_cfg * fmaxf(0.25f, 1.0f - 0.15f * static_cast<float>(n_inf - 2));
             }
         }
         __syncthreads();
@@ -2123,6 +2185,18 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         }
         d_temp_est_C[tid] = t_next;
         aux.temp[tid]     = t_next;
+
+        const int m0 = (zy * 2) * 8 + (zx * 2);
+        const float k_next = step_k_est_ieee(
+            aux.k_est[tid], aux.modes[m0], aux.modes[m0 + 1], aux.modes[m0 + 8], aux.modes[m0 + 9], r_ceil_cfg
+        );
+        if (!is_finite_f32(k_next)) {
+            atomicOr(&aux.zone_nonfinite[tid], 1u);
+            local_flags |= WI_SAFE_NONFINITE_FAULT;
+            d_k_est[tid] = 2.5f;
+        } else {
+            d_k_est[tid] = k_next;
+        }
     }
     __syncthreads();
 
@@ -2199,6 +2273,7 @@ void Stage3SafetyShield::init(const wi_safety_config_t& safety_cfg, cudaStream_t
         checked_cuda_alloc_s3(&d_rs_est_ohm,     WI_N_STIM_ACTIVE  * sizeof(float),   "d_rs_est_ohm") &&
         checked_cuda_alloc_s3(&d_dc_est_nC,      WI_N_STIM_ACTIVE  * sizeof(float),   "d_dc_est_nC") &&
         checked_cuda_alloc_s3(&d_temp_est_C,     WI_N_HEAT_ZONES   * sizeof(float),   "d_temp_est_C") &&
+        checked_cuda_alloc_s3(&d_k_est,          WI_N_HEAT_ZONES   * sizeof(float),   "d_k_est") &&
         checked_cuda_alloc_s3(&d_fault_latched,  WI_N_STIM_ACTIVE  * sizeof(uint8_t), "d_fault_latched") &&
         checked_cuda_alloc_s3(&d_qp_dual_warm,   WI_CBF_MAX_CONSTR * sizeof(float),   "d_qp_dual_warm") &&
         checked_cuda_alloc_s3(&d_u_safe,         WI_N_STIM_ACTIVE  * sizeof(float),   "d_u_safe") &&
@@ -2218,6 +2293,7 @@ void Stage3SafetyShield::destroy() {
     if (d_rs_est_ohm)     { cudaFree(d_rs_est_ohm);     d_rs_est_ohm     = nullptr; }
     if (d_dc_est_nC)      { cudaFree(d_dc_est_nC);      d_dc_est_nC      = nullptr; }
     if (d_temp_est_C)     { cudaFree(d_temp_est_C);     d_temp_est_C     = nullptr; }
+    if (d_k_est)          { cudaFree(d_k_est);          d_k_est          = nullptr; }
     if (d_fault_latched)  { cudaFree(d_fault_latched);  d_fault_latched  = nullptr; }
     if (d_qp_dual_warm)   { cudaFree(d_qp_dual_warm);   d_qp_dual_warm   = nullptr; }
     if (d_u_safe)         { cudaFree(d_u_safe);         d_u_safe         = nullptr; }
@@ -2233,6 +2309,7 @@ void Stage3SafetyShield::reset(cudaStream_t stream) {
         d_rs_est_ohm,
         d_dc_est_nC,
         d_temp_est_C,
+        d_k_est,
         d_fault_latched,
         d_qp_dual_warm,
         d_u_safe,
@@ -2294,6 +2371,7 @@ void Stage3SafetyShield::enqueue_step(
         d_rs_est_ohm,
         d_dc_est_nC,
         d_temp_est_C,
+        d_k_est,
         d_fault_latched,
         d_qp_dual_warm,
         d_u_safe,
@@ -2325,6 +2403,7 @@ uint32_t Stage3SafetyShield::persistent_sram_bytes() const {
         WI_N_STIM_ACTIVE  * sizeof(float)   + // d_rs_est_ohm
         WI_N_STIM_ACTIVE  * sizeof(float)   + // d_dc_est_nC
         WI_N_HEAT_ZONES   * sizeof(float)   + // d_temp_est_C
+        WI_N_HEAT_ZONES   * sizeof(float)   + // d_k_est
         WI_N_STIM_ACTIVE  * sizeof(uint8_t) + // d_fault_latched
         WI_CBF_MAX_CONSTR * sizeof(float)   + // d_qp_dual_warm
         WI_N_STIM_ACTIVE  * sizeof(float)   + // d_u_safe

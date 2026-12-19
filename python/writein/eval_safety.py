@@ -1342,7 +1342,7 @@ def _plot_safety_matrix(
         ax_cl.annotate(
             f"SHIELDED_CBF\nbreaks @ {cbf_onset:.2f}x\n(0% thru {cbf_last_safe:.2f}x)",
             xy=(cbf_onset, cbf_y_pt),
-            xytext=(max(1.30, cbf_onset - 0.58), 46.0),
+            xytext=(1.78, 52.0),
             color=GREEN,
             fontsize=7.0,
             ha="center",
