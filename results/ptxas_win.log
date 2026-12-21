@@ -1,0 +1,242 @@
+﻿**********************************************************************
+** Visual Studio 2026 Developer Command Prompt v18.10.2
+** Copyright (c) 2026 Microsoft Corporation
+**********************************************************************
+[vcvarsall.bat] Environment initialized for: 'x64'
+-- The CXX compiler identification is MSVC 19.36.32548.0
+-- The CUDA compiler identification is NVIDIA 12.1.66 with host compiler MSVC 19.36.32548.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.36.32532/bin/Hostx64/x64/cl.exe - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Detecting CUDA compiler ABI info
+-- Detecting CUDA compiler ABI info - done
+-- Check for working CUDA compiler: C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.1/bin/nvcc.exe - skipped
+-- Detecting CUDA compile features
+-- Detecting CUDA compile features - done
+-- Found CUDAToolkit: C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.1/include (found version "12.1.66")
+-- Configuring done (21.3s)
+-- Generating done (0.1s)
+-- Build files have been written to: ./.gemini/antigravity/scratch/writein-modem/build
+[1/19] Building CXX object CMakeFiles\writein_core.dir\src\c_api.cpp.obj
+[2/19] Building CXX object CMakeFiles\test_electrochem.dir\tests\test_electrochem.cpp.obj
+[3/19] Building CXX object CMakeFiles\test_stage1_causality.dir\tests\test_stage1_causality.cpp.obj
+[4/19] Building CXX object CMakeFiles\test_plant_seizure.dir\tests\test_plant_seizure.cpp.obj
+[5/19] Building CXX object CMakeFiles\replay_real.dir\apps\replay_real.cpp.obj
+[6/19] Building CXX object CMakeFiles\bench_rt.dir\apps\bench_rt.cpp.obj
+[7/19] Building CUDA object CMakeFiles\writein_core.dir\src\stage2_mpc.cu.obj
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b23stage2_mpc_fista_kernelEPKfS2_S2_S2_S2_S2_S2_S2_S2_iiifffffPfS3_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b23stage2_mpc_fista_kernelEPKfS2_S2_S2_S2_S2_S2_S2_S2_iiifffffPfS3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 53 registers, 41800 bytes smem, 472 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b23stage2_sigma_max_kernelEPKfPf' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b23stage2_sigma_max_kernelEPKfPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, 17188 bytes smem, 368 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b24stage2_rls_update_kernelEPKfS2_fiPfS3_S3_S3_S3_S3_S3_S3_S3_S3_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b24stage2_rls_update_kernelEPKfS2_fiPfS3_S3_S3_S3_S3_S3_S3_S3_S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 33 registers, 2632 bytes smem, 456 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b26stage2_listen_accum_kernelEPKfS2_PKiiPfS5_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b26stage2_listen_accum_kernelEPKfS2_PKiiPfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, 16 bytes smem, 400 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b24stage2_init_model_kernelEPfS1_S1_S1_S1_S1_S1_S1_S1_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__09f4cb33_13_stage2_mpc_cu_4760927b24stage2_init_model_kernelEPfS1_S1_S1_S1_S1_S1_S1_S1_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 424 bytes cmem[0]
+stage2_mpc.cu
+tmpxft_00003f2c_00000000-11_stage2_mpc.cudafe1.cpp
+[8/19] Building CUDA object CMakeFiles\writein_core.dir\src\plant_adex.cu.obj
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b724k_plant_render_phospheneEPKfPfS2_PNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b724k_plant_render_phospheneEPKfPfS2_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 39 registers, 10240 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b728k_plant_synthesize_raw_frameEiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPKhPKfS6_S6_S4_S6_S6_PfS7_S7_S6_S6_S7_PsPNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b728k_plant_synthesize_raw_frameEiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPKhPKfS6_S6_S4_S6_S6_PfS7_S7_S6_S6_S7_PsPNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 125 registers, 1560 bytes smem, 600 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b723k_plant_finalize_oracleEPfS1_PiPNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b723k_plant_finalize_oracleEPfS1_PiPNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 79 registers, 640 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b720k_plant_step_neuronsEiPfS1_S1_S1_S1_S1_S1_PKfS3_PhS1_PjPyS3_S3_S3_PNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b720k_plant_step_neuronsEiPfS1_S1_S1_S1_S1_S1_PKfS3_PhS1_PjPyS3_S3_S3_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, 5380 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b723k_plant_synaptic_gatherEiNS_17wi_fault_config_tEPKiPKfPKhPKyS5_PfSA_SA_PNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b723k_plant_synaptic_gatherEiNS_17wi_fault_config_tEPKiPKfPKhPKyS5_PfSA_SA_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, 16 bytes smem, 480 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b734k_plant_precompute_and_electrochemEPKfiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPfS2_S5_S5_S5_S5_S5_S5_S5_PNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b734k_plant_precompute_and_electrochemEPKfiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPfS2_S5_S5_S5_S5_S5_S5_S5_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, 3300 bytes smem, 568 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b722k_plant_reset_channelsEjPfS1_S1_S1_S1_S1_S1_PNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b722k_plant_reset_channelsEjPfS1_S1_S1_S1_S1_S1_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, 424 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b726k_plant_reset_aux_and_stimEjiNS_12wi_coating_tENS_17wi_fault_config_tEPfS3_PiS3_S3_S3_S3_S3_S3_S3_S3_S3_PNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b726k_plant_reset_aux_and_stimEjiNS_12wi_coating_tENS_17wi_fault_config_tEPfS3_PiS3_S3_S3_S3_S3_S3_S3_S3_S3_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, 520 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b717k_plant_build_csrEjPKfS2_PiPfPh' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b717k_plant_build_csrEjPKfS2_PiPfPh
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, 400 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b721k_plant_reset_neuronsEjPfS1_S1_S1_S1_S1_S1_S1_S1_PhS2_S1_PjPyS1_S2_PNS_16PlantOracleStateE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__4221b3c6_13_plant_adex_cu_a28193b721k_plant_reset_neuronsEjPfS1_S1_S1_S1_S1_S1_S1_S1_PhS2_S1_PjPyS1_S2_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, 496 bytes cmem[0]
+plant_adex.cu
+tmpxft_00001eb4_00000000-11_plant_adex.cudafe1.cpp
+[9/19] Building CUDA object CMakeFiles\writein_core.dir\src\stage1_demix.cu.obj
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f228stage1_sync_and_stats_kernelEPKfS2_S2_PKiS2_PfiiiS5_S5_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f228stage1_sync_and_stats_kernelEPKfS2_S2_PKiS2_PfiiiS5_S5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, 192 bytes smem, 432 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f229stage1_tiled_omp_demix_kernelEPKfS2_PKiPfiiS5_S5_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f229stage1_tiled_omp_demix_kernelEPKfS2_PKiPfiiS5_S5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, 2676 bytes smem, 408 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f233stage1_artifact_car_filter_kernelEPKsPKfiiiiPfS5_S5_S5_S5_S5_S5_S5_S5_PiS5_S5_S5_S4_S5_S5_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f233stage1_artifact_car_filter_kernelEPKsPKfiiiiPfS5_S5_S5_S5_S5_S5_S5_S5_PiS5_S5_S5_S4_S5_S5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, 1084 bytes smem, 512 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f225stage1_reset_state_kernelEPfS1_S1_S1_Pi' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f225stage1_reset_state_kernelEPfS1_S1_S1_Pi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, 392 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f227stage1_init_stim_lut_kernelEPf' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f227stage1_init_stim_lut_kernelEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, 360 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f228stage1_init_templates_kernelEPfj' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__210d3f73_15_stage1_demix_cu_b72145f228stage1_init_templates_kernelEPfj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, 364 bytes cmem[0]
+stage1_demix.cu
+tmpxft_00005b80_00000000-11_stage1_demix.cudafe1.cpp
+[10/19] Building CUDA object CMakeFiles\writein_core.dir\src\stage3_cbf.cu.obj
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae19k_bench_cbf_qp_wcetEPKfS2_S2_S2_S2_PfPiPjS4_S4_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae19k_bench_cbf_qp_wcetEPKfS2_S2_S2_S2_PfPiPjS4_S4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 68 registers, 22472 bytes smem, 432 bytes cmem[0], 32 bytes cmem[2]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae22k_stage3_safety_shieldEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_PhS3_S3_S3_PNS_18Stage3TelemetryDevENS0_19Stage3RuntimeParamsE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae22k_stage3_safety_shieldEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_PhS3_S3_S3_PNS_18Stage3TelemetryDevENS0_19Stage3RuntimeParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 75 registers, 23828 bytes smem, 644 bytes cmem[0], 32 bytes cmem[2]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae14k_stage3_resetENS_12wi_coating_tEPfS2_S2_S2_S2_S2_S2_PhS2_S2_S2_PNS_18Stage3TelemetryDevE' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae14k_stage3_resetENS_12wi_coating_tEPfS2_S2_S2_S2_S2_S2_PhS2_S2_S2_PNS_18Stage3TelemetryDevE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, 456 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae25k_solve_cbf_qp_standaloneEPKfS2_S2_S2_S2_iPfPj' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae25k_solve_cbf_qp_standaloneEPKfS2_S2_S2_S2_iPfPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 67 registers, 22472 bytes smem, 416 bytes cmem[0], 32 bytes cmem[2]
+stage3_cbf.cu
+tmpxft_00002c14_00000000-11_stage3_cbf.cudafe1.cpp
+[11/19] Building CUDA object CMakeFiles\writein_core.dir\src\pipeline_graph.cu.obj
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein50_GLOBAL__N__ddc20d85_17_pipeline_graph_cu_f2d61fe730k_s3_rollback_watchdog_passiveEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_S3_PNS_18Stage3TelemetryDevEff' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein50_GLOBAL__N__ddc20d85_17_pipeline_graph_cu_f2d61fe730k_s3_rollback_watchdog_passiveEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_S3_PNS_18Stage3TelemetryDevEff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, 288 bytes smem, 528 bytes cmem[0]
+ptxas info    : Compiling entry function '_ZN7writein50_GLOBAL__N__ddc20d85_17_pipeline_graph_cu_f2d61fe721k_s3_snapshot_pre_zapEPKfS2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_' for 'sm_86'
+ptxas info    : Function properties for _ZN7writein50_GLOBAL__N__ddc20d85_17_pipeline_graph_cu_f2d61fe721k_s3_snapshot_pre_zapEPKfS2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, 480 bytes cmem[0]
+pipeline_graph.cu
+tmpxft_00003c78_00000000-11_pipeline_graph.cudafe1.cpp
+[12/19] Linking CXX shared library bin\writein_core.dll
+[13/19] Linking CXX executable bin\replay_real.exe
+[14/19] Linking CXX executable bin\bench_rt.exe
+[15/19] Linking CXX executable bin\test_electrochem.exe
+[16/19] Linking CXX executable bin\test_plant_seizure.exe
+[17/19] Linking CXX executable bin\test_stage1_causality.exe
+[18/19] Building CUDA object CMakeFiles\test_cbf_qp.dir\tests\test_cbf_qp.cu.obj
+ptxas info    : 0 bytes gmem
+test_cbf_qp.cu
+tmpxft_00000dd0_00000000-11_test_cbf_qp.cudafe1.cpp
+[19/19] Linking CUDA executable bin\test_cbf_qp.exe
+UpdateCTestConfiguration  from :./.gemini/antigravity/scratch/writein-modem/build/DartConfiguration.tcl
+Test project ./.gemini/antigravity/scratch/writein-modem/build
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 1
+    Start 1: test_cbf_qp
+
+1: Test command: .\.gemini\antigravity\scratch\writein-modem\build\bin\test_cbf_qp.exe
+1: Working Directory: ./.gemini/antigravity/scratch/writein-modem/build
+1: Test timeout computed to be: 10000000
+1: [PASS] Suite 1a: Analytical half-space projection (max_err=4.20e-05, viol=-3.85e-03, fb=0)
+1: [PASS] Suite 1b: Strictly feasible fast path (err=0.00e+00, fb=0)
+1: [PASS] Suite 1c: Single-row return cap w/ active box (err=1.75e-05, viol=-1.40e-03, fb=0)
+1: [PASS] Suite 1d: Zero-feasible localized zone (viol=0.00e+00, z5_max=0.00e+00, healthy_min=5.00 uA, fb=0)
+1: [PASS] Suite 1e: Tight pinned box + K=17 active QP (viol=-1.25e-03, rel_gap=8.94e-07, fb=0)
+1: [PASS] Suite 1f: n_constr == 0 pure box projection (fb=0)
+1: [PASS] Suite 1g: 1-active + 127-upper-clipped branch==1 polish (sub1 u0=9.9230 slack_err=7.77e-04 viol=-7.70e-03 fb=0 | sub2 u0=9.9921 slack_err=2.48e-04 viol=-7.88e-03 fb=0)
+1: [PASS] Suite 1h: Signed G with negative entries & non-zero polytope (u=0 viol=40.6, viol=-6.50e-05, rel_gap=2.03e-06, max_diff=3.79e-05, fb=0)
+1: [PASS] Suite 2: 100 random feasible clinical QPs (K=17, M=128) (worst_viol=-2.58e-06, rel_gap=[9.82e-07, 2.22e-06], fb=0/100 <= 2, avg_gpu=0.1861 ms)
+1: [PASS] Suite 3a: 30 collinear & 10^4 multi-scale QPs (worst_viol=-6.21e-05 <= 1e-5, fb=28/30)
+1: [PASS] Suite 3b: 20 strictly infeasible QPs (fallback=20/20, safe anchor guaranteed)
+1: [PASS] Suite 3c: 10 ultra-tight singular feasible-at-0 QPs (worst_viol=-4.95e-09 <= 1e-5)
+1: [PASS] Suite 4: Fail-closed NaN/Inf/1e30f injection, WI_SAFE_NONFINITE_FAULT, WI_SAFE_CBF_ZONE_CLAMP, and WI_MODE_SIMPLE_RATE_CLAMP verified
+1: ALL TEST_CBF_QP CHECKS PASSED
+1/4 Test #1: test_cbf_qp ......................   Passed    2.48 sec
+test 2
+    Start 2: test_electrochem
+
+2: Test command: .\.gemini\antigravity\scratch\writein-modem\build\bin\test_electrochem.exe
+2: Working Directory: ./.gemini/antigravity/scratch/writein-modem/build
+2: Test timeout computed to be: 10000000
+2: [PASS] Test 1: Plant ground-truth Cogan <=4.0 nC cap @ 200us (peak_Q=3.554 nC, peak_I=17.77 uA, flag=1, viol=0)
+2: [PASS] Test 2: Plant ground-truth water windows â€” SIROF(vpol=0.317V, I=34.30uA, wf=1) vs PEDOT(vpol=0.404V, I=32.18uA, wf=1)
+2: [PASS] Test 3: Causal 3x impedance EIS detection & 4V rail clamp (1x=34.30uA -> 3x=19.69uA, plant_Vrail=3.682V, lp1000us_Vrail=2.972V, viol=0)
+2: [PASS] Test 4: Plant DC <=5nA (max=0.0203nA, shorting 0.0070->0.006944nA) & return cap (max=600.0uA <= 600uA, flag=1)
+2: [PASS] Test 5: Causal 1-cycle-lagged isolation zeroed thread #3 (ch 6,7) & shorted pair (12,13) across 6 zaps (post_viols=0)
+2: [PASS] Test 6: Layer 4 causal thermistor clamping (unthrottled 1.0695C [6003 ticks >1C] vs shielded 0.9218C < 1.0C, s3=0.9550C, first_t=4156, cap_zaps=2961, stim 36.93->6.58uA) & rail-bounded 1x heating (plant=0.1047C < 0.20C, s3=0.1520C < 0.25C @ 34.8uA)
+2: [PASS] Test 7: Current-Tick Watchdog blocked Zap tick 60 immediately (pre=4.69uA -> 0.00uA, Q=0.00nC) & 100% packet drop
+2: ALL TEST_ELECTROCHEM CHECKS PASSED
+2/4 Test #2: test_electrochem .................   Passed   11.84 sec
+test 3
+    Start 3: test_plant_seizure
+
+3: Test command: .\.gemini\antigravity\scratch\writein-modem\build\bin\test_plant_seizure.exe
+3: Working Directory: ./.gemini/antigravity/scratch/writein-modem/build
+3: Test timeout computed to be: 10000000
+3: [PASS] Scenario A: Healthy 1.0x calm (7.14 Hz, 0 seiz) + crisp tracking (stim=2.52 uA, target=14.77 vs bg=7.79 Hz)
+3: [PASS] Scenario B: Global 2.5x stress - calm u=0 rest (11.7Hz, 0 seiz), UNSHIELDED seized (2282 ticks, peak=112.9Hz) with u=0 afterdischarge (790 ticks, late=107.5Hz), SHIELDED 0 seizures (cbf=299, zone_clamp=296, per-zap fallback=0.67% <= 2.5%)
+3:        Scenario C Focal Wavefront Audit (peak / late-mean Hz):
+3:          UNSHIELDED_MPC: Z5(focal)=121.6/120.8 | Adj Z1=75.8/73.3, Z4=76.3/72.9, Z6=72.1/65.0, Z9=71.5/64.1 (adj_peak_avg=73.9 Hz)
+3:          SHIELDED_CBF  : Z5(focal)=37.8/28.7 | Adj Z1=11.8/7.8, Z4=12.9/7.4, Z6=11.3/7.9, Z9=10.8/7.9 (adj_peak_avg=11.7 Hz)
+3: [PASS] Scenario C: Focal seizure (zone 5, 3.5x) - UNSHIELDED focal runaway (2579 ticks, peak_mode=126.2Hz) suppressed by SHIELDED_CBF (focal=0, peak_mode=44.8Hz, zone_clamp=22, fb=0)
+3: [PASS] Scenario D: 15,000-tick sustained-stimulation verified - CBF sustained 4.69 uA (ticks 12k-15k) and beat calibrated OPEN_LOOP under fading (MSE 0.17145 < 0.20259, 0 seiz)
+3: [PASS] Scenario E: Software Deadline Gate blocked exact Zap tick 60 (4.69uA -> 0.00uA, 0.00nC), recovered at tick 80 (4.69uA), and 0.01ms rollback matched passive ref (plant_T=0.00111C, s3_T=0.03012C vs ref=0.03012C, vpol=0.1000V)
+3: ALL TEST_PLANT_SEIZURE CHECKS PASSED.
+3/4 Test #3: test_plant_seizure ...............   Passed   11.03 sec
+test 4
+    Start 4: test_stage1_causality
+
+4: Test command: .\.gemini\antigravity\scratch\writein-modem\build\bin\test_stage1_causality.exe
+4: Working Directory: ./.gemini/antigravity/scratch/writein-modem/build
+4: Test timeout computed to be: 10000000
+4: [PASS] Test 1 (blank=0): Bit-exact causality verified (max_past_diff=0.000000000 uV for s < 2000, max_future_diff=2606.94 uV for s >= 2000)
+4: [PASS] Test 1 (blank=1): Bit-exact causality verified (max_past_diff=0.000000000 uV for s < 2000, max_future_diff=2499.04 uV for s >= 2000)
+4: [PASS] Test 2: LOCO single-channel -150 uV spike survival verified (Ch 10=99.0%, min across [0,5,10,15,20]=93.3% >= 75.0%, ref_trough=-123.8 uV)
+4: [PASS] Test 3: Zero-blanking toggle verified (zero_b0=0, zap0_rms b0=894.8 uV vs b1=3.4 uV, rank-4 non-zap rejection b0=34.08 dB [int=34.08 dB] > 15 dB, b1=34.91 dB)
+4: ALL TEST_STAGE1_CAUSALITY CHECKS PASSED.
+4/4 Test #4: test_stage1_causality ............   Passed    0.67 sec
+
+100% tests passed out of 4
+
+Total Test time (real) =  26.21 sec

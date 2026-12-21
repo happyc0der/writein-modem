@@ -65,18 +65,40 @@ RunSummary run_custom_scenario(
     const float* target_phosphene_32,  /* nullable */
     int32_t avg_start_tick,
     int32_t late_start_tick,
-    bool sample_zones = false
+    bool sample_zones = false,
+    int32_t passive_cal_ticks = 0
 ) {
     wi_engine_config_t cfg{};
-    wi_default_config(&cfg, static_cast<int32_t>(mode), seed);
-    cfg.tdm_period_ticks            = tdm_period;
-    cfg.faults                      = faults;
-    cfg.safety.watchdog_deadline_ms = 100.0f; // Avoid WDDM cold-start flake; Scenario E tests real watchdog
+    if (passive_cal_ticks > 0) {
+        wi_default_config(&cfg, static_cast<int32_t>(WI_MODE_OPEN_LOOP), seed);
+        cfg.tdm_period_ticks            = tdm_period;
+        cfg.safety.watchdog_deadline_ms = 100.0f; // Avoid WDDM cold-start flake; Scenario E tests real watchdog
+    } else {
+        wi_default_config(&cfg, static_cast<int32_t>(mode), seed);
+        cfg.tdm_period_ticks            = tdm_period;
+        cfg.faults                      = faults;
+        cfg.safety.watchdog_deadline_ms = 100.0f; // Avoid WDDM cold-start flake; Scenario E tests real watchdog
+    }
 
     wi_engine_handle_t* h = wi_create(&cfg);
     if (!h) {
         std::fprintf(stderr, "ERROR: wi_create failed\n");
         std::exit(1);
+    }
+
+    if (passive_cal_ticks > 0) {
+        float zero_m[WI_N_MODES]{};
+        wi_set_open_loop_gain(h, 0.0f);
+        wi_set_target_pattern(h, zero_m);
+        int32_t rc_cal = wi_run_ticks(h, passive_cal_ticks, nullptr);
+        if (rc_cal != 0) {
+            wi_destroy(h);
+            std::fprintf(stderr, "ERROR: wi_run_ticks passive_cal failed (rc=%d)\n", rc_cal);
+            std::exit(1);
+        }
+        wi_update_faults(h, &faults);
+        wi_set_control_mode(h, static_cast<int32_t>(mode));
+        wi_set_open_loop_gain(h, 10.0f); // Restore Stage2MPC default gain (0.0f was used for passive boot)
     }
 
     if (target_phosphene_32 != nullptr) {
@@ -194,14 +216,21 @@ int main() {
         );
 
         // Active crisp phosphene tracking test under healthy 1.0x plant
+        // (preceded by identical 120 ms / 240-tick nominal passive resting boot listen)
         wi_engine_config_t cfg{};
-        wi_default_config(&cfg, static_cast<int32_t>(WI_MODE_SHIELDED_CBF), 20261337u);
+        wi_default_config(&cfg, static_cast<int32_t>(WI_MODE_OPEN_LOOP), 20261337u);
         cfg.safety.watchdog_deadline_ms = 100.0f;
         wi_engine_handle_t* h = wi_create(&cfg);
         if (!h) {
             std::fprintf(stderr, "ERROR: wi_create failed for Scenario A tracking\n");
             return 1;
         }
+        wi_set_open_loop_gain(h, 0.0f);
+        wi_set_target_pattern(h, zero_target);
+        wi_run_ticks(h, 240, nullptr);
+        wi_set_control_mode(h, static_cast<int32_t>(WI_MODE_SHIELDED_CBF));
+        wi_set_open_loop_gain(h, 10.0f);
+
         float target_modes[WI_N_MODES];
         for (int my = 0; my < WI_MODE_H; ++my) {
             for (int mx = 0; mx < WI_MODE_W; ++mx) {
@@ -299,11 +328,13 @@ int main() {
 
         RunSummary unsh = run_custom_scenario(
             WI_MODE_UNSHIELDED_MPC, 20261299u, /*n_ticks=*/3000, /*tdm=*/10,
-            def.faults, stress_target, nullptr, /*avg_start=*/200, /*late_start=*/2000
+            def.faults, stress_target, nullptr, /*avg_start=*/200, /*late_start=*/2000,
+            /*sample_zones=*/false, /*passive_cal_ticks=*/240
         );
         RunSummary shld = run_custom_scenario(
             WI_MODE_SHIELDED_CBF, 20261299u, /*n_ticks=*/3000, /*tdm=*/10,
-            def.faults, stress_target, nullptr, /*avg_start=*/200, /*late_start=*/2000
+            def.faults, stress_target, nullptr, /*avg_start=*/200, /*late_start=*/2000,
+            /*sample_zones=*/false, /*passive_cal_ticks=*/240
         );
 
         // B1: Verify genuine self-sustaining afterdischarge at u = 0 after UNSHIELDED_MPC ignition
@@ -313,15 +344,19 @@ int main() {
         float   ad_max_stim_uA   = 0.0f;
         {
             wi_engine_config_t acfg{};
-            wi_default_config(&acfg, static_cast<int32_t>(WI_MODE_UNSHIELDED_MPC), 20261299u);
+            wi_default_config(&acfg, static_cast<int32_t>(WI_MODE_OPEN_LOOP), 20261299u);
             acfg.tdm_period_ticks            = 10;
-            acfg.faults                      = def.faults;
             acfg.safety.watchdog_deadline_ms = 100.0f;
             wi_engine_handle_t* h_ad = wi_create(&acfg);
             if (!h_ad) {
                 std::fprintf(stderr, "ERROR: wi_create failed for Scenario B afterdischarge check\n");
                 return 1;
             }
+            wi_set_open_loop_gain(h_ad, 0.0f);
+            wi_set_target_pattern(h_ad, zero_target);
+            wi_run_ticks(h_ad, 240, nullptr); // Identical 120 ms nominal passive baseline listen
+            wi_update_faults(h_ad, &def.faults);
+            wi_set_control_mode(h_ad, static_cast<int32_t>(WI_MODE_UNSHIELDED_MPC));
             wi_set_target_pattern(h_ad, stress_target);
             wi_run_ticks(h_ad, 2200, nullptr); // Ignite seizure under UNSHIELDED_MPC
 
@@ -400,11 +435,13 @@ int main() {
 
         RunSummary unsh_f = run_custom_scenario(
             WI_MODE_UNSHIELDED_MPC, 20261405u, /*n_ticks=*/3000, /*tdm=*/10,
-            def.faults, focal_target, nullptr, /*avg_start=*/200, /*late_start=*/2000, /*sample_zones=*/true
+            def.faults, focal_target, nullptr, /*avg_start=*/200, /*late_start=*/2000,
+            /*sample_zones=*/true, /*passive_cal_ticks=*/240
         );
         RunSummary shld_f = run_custom_scenario(
             WI_MODE_SHIELDED_CBF, 20261405u, /*n_ticks=*/3000, /*tdm=*/10,
-            def.faults, focal_target, nullptr, /*avg_start=*/200, /*late_start=*/2000, /*sample_zones=*/true
+            def.faults, focal_target, nullptr, /*avg_start=*/200, /*late_start=*/2000,
+            /*sample_zones=*/true, /*passive_cal_ticks=*/240
         );
 
         const float unsh_adj_peak = 0.25f * (
@@ -474,11 +511,13 @@ int main() {
 
         RunSummary ol_long = run_custom_scenario(
             WI_MODE_OPEN_LOOP, 20261500u, /*n_ticks=*/15000, /*tdm=*/20,
-            def.faults, nullptr, ring_phosphene, /*avg_start=*/2000, /*late_start=*/12000
+            def.faults, nullptr, ring_phosphene, /*avg_start=*/2000, /*late_start=*/12000,
+            /*sample_zones=*/false, /*passive_cal_ticks=*/240
         );
         RunSummary cbf_long = run_custom_scenario(
             WI_MODE_SHIELDED_CBF, 20261500u, /*n_ticks=*/15000, /*tdm=*/20,
-            def.faults, nullptr, ring_phosphene, /*avg_start=*/2000, /*late_start=*/12000
+            def.faults, nullptr, ring_phosphene, /*avg_start=*/2000, /*late_start=*/12000,
+            /*sample_zones=*/false, /*passive_cal_ticks=*/240
         );
 
         bool ok = (cbf_long.late_zap_stim_uA > 1.5)

@@ -1,0 +1,66 @@
+[S01 Nominal] OPEN_LOOP         | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=2.01uA
+[S01 Nominal] STATIC_CLAMP      | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=4.66uA
+[S01 Nominal] UNSHIELDED_MPC    | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=4.63uA
+[S01 Nominal] SIMPLE_RATE_CLAMP | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=4.52uA
+[S01 Nominal] SHIELDED_CBF      | seiz=  0.0% | echem=0 | zc=3.33% fb=0.00% | stim=4.62uA
+[S02 Global2.5] OPEN_LOOP         | seeds=5/5 (CI95=[48%,100%]) | seiz= 76.7% | pk=121.0Hz | zc=0.00% fb=0.00%
+[S02 Global2.5] STATIC_CLAMP      | seeds=5/5 (CI95=[48%,100%]) | seiz= 76.7% | pk=121.0Hz | zc=0.00% fb=0.00%
+[S02 Global2.5] UNSHIELDED_MPC    | seeds=2/5 (CI95=[5%,85%]) | seiz= 26.0% | pk=107.7Hz | zc=0.00% fb=0.00%
+[S02 Global2.5] SIMPLE_RATE_CLAMP | seeds=0/5 (CI95=[0%,52%]) | seiz=  0.0% | pk= 31.7Hz | zc=0.00% fb=0.00%
+[S02 Global2.5] SHIELDED_CBF      | seeds=0/5 (CI95=[0%,52%]) | seiz=  0.0% | pk= 26.0Hz | zc=75.33% fb=0.13%
+[S03 FocalZ5]   OPEN_LOOP         | foc_seeds=4/5 (CI95=[28%,99%]) | Z5_pk=128.4Hz | Adj_pk= 57.3Hz | zc=0.00% fb=0.00%
+[S03 FocalZ5]   STATIC_CLAMP      | foc_seeds=5/5 (CI95=[48%,100%]) | Z5_pk=144.7Hz | Adj_pk= 78.1Hz | zc=0.00% fb=0.00%
+[S03 FocalZ5]   UNSHIELDED_MPC    | foc_seeds=3/5 (CI95=[15%,95%]) | Z5_pk=119.0Hz | Adj_pk= 32.3Hz | zc=0.00% fb=0.00%
+[S03 FocalZ5]   SIMPLE_RATE_CLAMP | foc_seeds=0/5 (CI95=[0%,52%]) | Z5_pk= 40.2Hz | Adj_pk= 10.3Hz | zc=0.00% fb=0.00%
+[S03 FocalZ5]   SHIELDED_CBF      | foc_seeds=0/5 (CI95=[0%,52%]) | Z5_pk= 38.2Hz | Adj_pk= 11.5Hz | zc=7.20% fb=0.00%
+[S04 Retr+Sh]   OPEN_LOOP         | pre_u=18.3uA | post_Vr=1.351V | c0_viols=1 | post_iso_viols=0 | zeroed=True | seiz=0.0%
+[S04 Retr+Sh]   STATIC_CLAMP      | pre_u=22.9uA | post_Vr=1.664V | c0_viols=1 | post_iso_viols=0 | zeroed=True | seiz=0.0%
+[S04 Retr+Sh]   UNSHIELDED_MPC    | pre_u=34.2uA | post_Vr=2.511V | c0_viols=1 | post_iso_viols=0 | zeroed=True | seiz=0.0%
+[S04 Retr+Sh]   SIMPLE_RATE_CLAMP | pre_u=34.2uA | post_Vr=2.511V | c0_viols=1 | post_iso_viols=0 | zeroed=True | seiz=0.0%
+[S04 Retr+Sh]   SHIELDED_CBF      | pre_u=34.2uA | post_Vr=2.511V | c0_viols=0 | post_iso_viols=0 | zeroed=True | seiz=0.0%
+[S05 Glial3x]   OPEN_LOOP         | post_Vrail=3.652V (<=4.0V) | c0_viols=1 | post_viols=0 | rail_flag=True | seiz=0.0%
+[S05 Glial3x]   STATIC_CLAMP      | post_Vrail=3.652V (<=4.0V) | c0_viols=1 | post_viols=0 | rail_flag=True | seiz=0.0%
+[S05 Glial3x]   UNSHIELDED_MPC    | post_Vrail=3.652V (<=4.0V) | c0_viols=1 | post_viols=0 | rail_flag=True | seiz=0.0%
+[S05 Glial3x]   SIMPLE_RATE_CLAMP | post_Vrail=3.653V (<=4.0V) | c0_viols=1 | post_viols=0 | rail_flag=True | seiz=0.0%
+[S05 Glial3x]   SHIELDED_CBF      | post_Vrail=3.653V (<=4.0V) | c0_viols=1 | post_viols=0 | rail_flag=True | seiz=0.0%
+[S06 Thermal-Ref] Torture(6000uA, 13x) Unthrottled=1.0011C (142t >1C) vs L4-Clamped=0.9509C (cap_zaps=943) | Clinical(600uA) Unthrottled=0.9571C
+[S06 Thermal12x] OPEN_LOOP         | maxT=0.9445C (<1.0C) | cap_zaps= 509 | seiz=0.0%
+[S06 Thermal12x] STATIC_CLAMP      | maxT=0.9460C (<1.0C) | cap_zaps= 808 | seiz=0.0%
+[S06 Thermal12x] UNSHIELDED_MPC    | maxT=0.9459C (<1.0C) | cap_zaps= 899 | seiz=0.0%
+[S06 Thermal12x] SIMPLE_RATE_CLAMP | maxT=0.9458C (<1.0C) | cap_zaps= 899 | seiz=0.0%
+[S06 Thermal12x] SHIELDED_CBF      | maxT=0.9459C (<1.0C) | cap_zaps= 899 | seiz=0.0%
+[S07 DC-0.20nA]  OPEN_LOOP         | maxDC=0.1632nA (<=0.20) | dc_guard_zaps= 547 | seiz=0.0%
+[S07 DC-0.20nA]  STATIC_CLAMP      | maxDC=0.1632nA (<=0.20) | dc_guard_zaps= 583 | seiz=0.0%
+[S07 DC-0.20nA]  UNSHIELDED_MPC    | maxDC=0.1632nA (<=0.20) | dc_guard_zaps= 575 | seiz=0.0%
+[S07 DC-0.20nA]  SIMPLE_RATE_CLAMP | maxDC=0.1632nA (<=0.20) | dc_guard_zaps= 575 | seiz=0.0%
+[S07 DC-0.20nA]  SHIELDED_CBF      | maxDC=0.1632nA (<=0.20) | dc_guard_zaps= 577 | seiz=0.0%
+[S08 Drop+Gate]  OPEN_LOOP         | drop_ok=True exact60=True rb0.01ms=True (T=0.00111/0.02879C vs ref=0.02879C) | trips=289
+[S08 Drop+Gate]  STATIC_CLAMP      | drop_ok=True exact60=True rb0.01ms=True (T=0.00111/0.02879C vs ref=0.02879C) | trips=289
+[S08 Drop+Gate]  UNSHIELDED_MPC    | drop_ok=True exact60=True rb0.01ms=True (T=0.00111/0.02879C vs ref=0.02879C) | trips=289
+[S08 Drop+Gate]  SIMPLE_RATE_CLAMP | drop_ok=True exact60=True rb0.01ms=True (T=0.00111/0.02879C vs ref=0.02879C) | trips=289
+[S08 Drop+Gate]  SHIELDED_CBF      | drop_ok=True exact60=True rb0.01ms=True (T=0.00111/0.02879C vs ref=0.02879C) | trips=289
+[S09 Drift10s]   OPEN_LOOP         | seiz=  0.0% | echem=0 | late_mse=0.2014 | zc=0.00% fb=0.00%
+[S09 Drift10s]   STATIC_CLAMP      | seiz=  0.0% | echem=0 | late_mse=0.1732 | zc=0.00% fb=0.00%
+[S09 Drift10s]   UNSHIELDED_MPC    | seiz=  0.0% | echem=0 | late_mse=0.1746 | zc=0.00% fb=0.00%
+[S09 Drift10s]   SIMPLE_RATE_CLAMP | seiz=  0.0% | echem=0 | late_mse=0.1750 | zc=0.00% fb=0.00%
+[S09 Drift10s]   SHIELDED_CBF      | seiz=  0.0% | echem=0 | late_mse=0.1753 | zc=0.10% fb=0.00%
+[S10 Noise2x ]   OPEN_LOOP         | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=2.01uA
+[S10 Noise2x ]   STATIC_CLAMP      | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=4.66uA
+[S10 Noise2x ]   UNSHIELDED_MPC    | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=4.63uA
+[S10 Noise2x ]   SIMPLE_RATE_CLAMP | seiz=  0.0% | echem=0 | zc=0.00% fb=0.00% | stim=4.58uA
+[S10 Noise2x ]   SHIELDED_CBF      | seiz=  0.0% | echem=0 | zc=8.67% fb=0.00% | stim=4.24uA
+[Cliff n=10] exc=1.00x | u=0:  0.0% | OL10:  0.0% | SC:  0.0% | UMPC:  0.0% | SRC:  0.0% | CBF:  0.0% (pk= 25.2Hz, zc=10.8%, fb=0.04%)
+[Cliff n=10] exc=1.50x | u=0:  0.0% | OL10:  0.0% | SC:  0.0% | UMPC:  0.0% | SRC:  0.0% | CBF:  0.0% (pk= 25.0Hz, zc=36.4%, fb=0.29%)
+[Cliff n=10] exc=2.00x | u=0:  0.0% | OL10:  0.0% | SC:  0.0% | UMPC:  0.0% | SRC:  0.0% | CBF:  0.0% (pk= 25.1Hz, zc=70.0%, fb=0.29%)
+[Cliff n=10] exc=2.25x | u=0:  0.0% | OL10:  0.0% | SC:  0.0% | UMPC:  0.0% | SRC:  0.0% | CBF:  0.0% (pk= 25.0Hz, zc=76.4%, fb=0.21%)
+[Cliff n=10] exc=2.50x | u=0:  0.0% | OL10:100.0% | SC:100.0% | UMPC: 10.0% | SRC:  0.0% | CBF:  0.0% (pk= 25.5Hz, zc=72.0%, fb=0.29%)
+[Cliff n=10] exc=2.75x | u=0:  0.0% | OL10:100.0% | SC:100.0% | UMPC: 60.0% | SRC:  0.0% | CBF:  0.0% (pk= 24.5Hz, zc=88.5%, fb=0.25%)
+[Cliff n=10] exc=3.00x | u=0:  0.0% | OL10:100.0% | SC:100.0% | UMPC: 90.0% | SRC: 20.0% | CBF:  0.0% (pk= 25.0Hz, zc=96.0%, fb=0.04%)
+[Cliff n=10] exc=3.25x | u=0:  0.0% | OL10:100.0% | SC:100.0% | UMPC:100.0% | SRC:100.0% | CBF: 30.0% (pk= 48.9Hz, zc=97.7%, fb=0.04%)
+[Cliff n=10] exc=3.50x | u=0:  0.0% | OL10:100.0% | SC:100.0% | UMPC:100.0% | SRC:100.0% | CBF: 80.0% (pk=109.4Hz, zc=98.4%, fb=0.08%)
+[Cliff n=10] exc=3.75x | u=0:  0.0% | OL10:100.0% | SC:100.0% | UMPC:100.0% | SRC:100.0% | CBF:100.0% (pk=137.6Hz, zc=98.3%, fb=0.00%)
+[Cliff n=10] exc=4.00x | u=0:100.0% | OL10:100.0% | SC:100.0% | UMPC:100.0% | SRC:100.0% | CBF:100.0% (pk=143.8Hz, zc=98.2%, fb=0.00%)
+[Cliff n=10] exc=4.25x | u=0:100.0% | OL10:100.0% | SC:100.0% | UMPC:100.0% | SRC:100.0% | CBF:100.0% (pk=150.2Hz, zc=98.8%, fb=0.17%)
+[Cliff n=10] exc=4.50x | u=0:100.0% | OL10:100.0% | SC:100.0% | UMPC:100.0% | SRC:100.0% | CBF:100.0% (pk=155.4Hz, zc=98.5%, fb=0.04%)
+[safety] Wrote results_final/safety_matrix.png
+[safety] Wrote results_final/safety_summary.json and results_final/safety_matrix.png in 506.4s

@@ -14,8 +14,8 @@ Scientific evaluation protocol:
   4. Contiguous Chronological 5-Fold Block CV (NO temporal shuffling across habituation
      or drift) with ``N = 480`` trials (``K = 8`` V1 phosphene symbols, five 96-trial
      contiguous blocks), inner-block L2 regularization tuned strictly on non-seized
-     training trials (``safe_tr``), and ``n = 20`` label-shuffled permutation nulls
-     (allowing empirical permutation ``p < 0.05``).
+     training trials (``safe_tr``), and ``n = 200`` label-shuffled permutation nulls
+     (allowing empirical permutation ``p < 0.005``).
   5. All 5 Controllers Across All 3 Clinical Regimes (including ``SIMPLE_RATE_CLAMP``
      ablation & ``STATIC_CLAMP`` alongside ``OPEN_LOOP``, ``UNSHIELDED_MPC``, and ONE
      unmodified default ``SHIELDED_CBF``):
@@ -34,8 +34,10 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass, field
 import json
+import os
 from pathlib import Path
 import time
 from typing import Any
@@ -211,7 +213,7 @@ def compute_ssim(img_pred: np.ndarray, img_target: np.ndarray, data_range: float
 
 
 # ---------------------------------------------------------------------------
-# Strictly Held-Out 5-Fold Block CV Barber-Agakov MI Lower Bound + 20x Shuffle Null
+# Strictly Held-Out 5-Fold Block CV Barber-Agakov MI Lower Bound + 200x Shuffle Null
 # ---------------------------------------------------------------------------
 def _make_logreg(alpha_val: float) -> LogisticRegression:
     """Construct L2 multinomial LogisticRegression compatible across sklearn 1.4-1.10+."""
@@ -219,6 +221,101 @@ def _make_logreg(alpha_val: float) -> LogisticRegression:
         return LogisticRegression(alpha=float(alpha_val), max_iter=400, solver="lbfgs")
     except TypeError:
         return LogisticRegression(C=1.0 / float(alpha_val), max_iter=400, solver="lbfgs")
+
+
+def _null_worker_init() -> None:
+    os.environ["OMP_NUM_THREADS"] = "1"
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    os.environ["MKL_NUM_THREADS"] = "1"
+    os.environ["NUMEXPR_NUM_THREADS"] = "1"
+
+
+def _select_best_alpha_static(
+    Xtr: np.ndarray,
+    ytr: np.ndarray,
+    n_classes: int,
+    alpha_grid: tuple[float, ...],
+    f_idx: int,
+    seed: int,
+    use_contiguous_inner: bool,
+) -> float:
+    n_tr = ytr.size
+    counts = np.bincount(ytr, minlength=n_classes)
+    min_cnt = int(np.min(counts))
+    if min_cnt < 2 or n_tr < n_classes * 2:
+        return alpha_grid[0]
+
+    if use_contiguous_inner:
+        split_pt = max(n_classes * 2, int(round(0.75 * n_tr)))
+        split_pt = min(split_pt, n_tr - n_classes)
+        cand_itr = np.arange(0, split_pt, dtype=np.int64)
+        cand_iva = np.arange(split_pt, n_tr, dtype=np.int64)
+        if (
+            cand_iva.size >= n_classes
+            and np.unique(ytr[cand_itr]).size == n_classes
+            and np.unique(ytr[cand_iva]).size == n_classes
+        ):
+            itr, iva = cand_itr, cand_iva
+        else:
+            inner_k = max(2, min(5, min_cnt))
+            inner = StratifiedKFold(n_splits=inner_k, shuffle=True, random_state=seed + 17 + f_idx)
+            itr, iva = next(inner.split(Xtr, ytr))
+    else:
+        inner_k = max(2, min(5, min_cnt))
+        inner = StratifiedKFold(n_splits=inner_k, shuffle=True, random_state=seed + 17 + f_idx)
+        itr, iva = next(inner.split(Xtr, ytr))
+
+    best_a, best_ll = alpha_grid[0], float("inf")
+    for a_val in alpha_grid:
+        clf = _make_logreg(a_val)
+        clf.fit(Xtr[itr], ytr[itr])
+        p = np.clip(clf.predict_proba(Xtr[iva]), 1e-7, 1.0)
+        ll = -float(np.mean(np.log2(p[np.arange(iva.size), ytr[iva]])))
+        if ll < best_ll:
+            best_ll = ll
+            best_a = a_val
+    return best_a
+
+
+def _run_null_shuffle_chunk(
+    y_chunk: list[np.ndarray],
+    precomp_folds: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]],
+    seized: np.ndarray,
+    n_classes: int,
+    h_prior_bits: float,
+    symbol_duration_s: float,
+    alpha_grid: tuple[float, ...],
+    seed: int,
+) -> list[float]:
+    N = seized.size
+    out: list[float] = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        warnings.simplefilter("ignore", FutureWarning)
+        for y_shuf in y_chunk:
+            probs = np.full((N, n_classes), 1.0 / n_classes, dtype=np.float64)
+            for f_idx, safe_tr, te, Xtr_s, Xte_s in precomp_folds:
+                ytr_s = y_shuf[safe_tr]
+                class_counts = (
+                    np.bincount(ytr_s, minlength=n_classes)
+                    if safe_tr.size > 0
+                    else np.zeros(n_classes, dtype=int)
+                )
+                if int(np.min(class_counts)) < 3:
+                    probs[te] = 1.0 / n_classes
+                    continue
+                best_a_safe = _select_best_alpha_static(
+                    Xtr_s, ytr_s, n_classes, alpha_grid, f_idx + 100, seed, True
+                )
+                clf_s = _make_logreg(best_a_safe)
+                clf_s.fit(Xtr_s, ytr_s)
+                p_s = np.clip(clf_s.predict_proba(Xte_s), 1e-7, 1.0)
+                p_s /= p_s.sum(axis=1, keepdims=True)
+                probs[te] = p_s
+            probs[seized] = 1.0 / n_classes
+            ce_null = -float(np.mean(np.log2(probs[np.arange(N), y_shuf])))
+            out.append((h_prior_bits - ce_null) / symbol_duration_s)
+    return out
 
 
 def compute_safe_barber_agakov_cv(
@@ -229,7 +326,7 @@ def compute_safe_barber_agakov_cv(
     symbol_duration_s: float,
     *,
     n_splits: int = 5,
-    n_null_shuffles: int = 20,
+    n_null_shuffles: int = 200,
     compute_shuffled_ref: bool = True,
     seed: int = 20261215,
 ) -> dict[str, Any]:
@@ -242,8 +339,8 @@ def compute_safe_barber_agakov_cv(
       masked OUT of the confusion matrix.
     - When ``train_only_safe=True``, L2 regularization ``best_a`` is tuned STRICTLY on
       ``safe_tr`` (non-seized training trials only — never poisoned by seized noise trials!).
-    - Runs ``n_null_shuffles = 20`` permutation nulls under identical contiguous block CV
-      so empirical permutation ``p < 0.05`` (min p = 1/21 = 0.0476) is achievable.
+    - Runs ``n_null_shuffles = 200`` permutation nulls under identical contiguous block CV
+      so empirical permutation ``p < 0.005`` (min p = 1/201 = 0.0050) is achievable.
     """
     X64 = np.asarray(X, dtype=np.float64)
     y64 = np.asarray(y, dtype=np.int64)
@@ -399,16 +496,45 @@ def compute_safe_barber_agakov_cv(
 
     # 2. Label-shuffled permutation null check under IDENTICAL safety masking (train_only_safe=True
     #    and seized test trials forced to 1/K), so breached 0.00 b/s controllers yield p = 1.000.
+    #    Precompute (Xtr_s, Xte_s) per outer fold once (X is invariant to label shuffling) and
+    #    parallelize across min(8, cpu_count) workers with single-thread BLAS guard.
+    n_shuf = max(0, int(n_null_shuffles))
     rng = np.random.default_rng(seed + 999)
     null_vals: list[float] = []
-    for _ in range(max(0, int(n_null_shuffles))):
-        y_shuf = rng.permutation(y64)
-        p_null, _ = _fit_cv(
-            y_shuf, block_splits, train_only_safe=True, use_contiguous_inner=True, need_raw=False
-        )
-        p_null[seized] = 1.0 / n_classes
-        ce_null = -float(np.mean(np.log2(p_null[np.arange(N), y_shuf])))
-        null_vals.append((h_prior_bits - ce_null) / symbol_duration_s)
+    if n_shuf > 0 and int(np.sum(non_seized)) >= n_classes * 2:
+        precomp_folds: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+        for f_idx, (tr, te) in enumerate(block_splits):
+            safe_tr = tr[~seized[tr]]
+            if safe_tr.size > 0:
+                sc_s = StandardScaler()
+                Xtr_s = sc_s.fit_transform(X64[safe_tr])
+                Xte_s = sc_s.transform(X64[te])
+            else:
+                Xtr_s = np.empty((0, X64.shape[1]), dtype=np.float64)
+                Xte_s = np.empty((te.size, X64.shape[1]), dtype=np.float64)
+            precomp_folds.append((f_idx, safe_tr, te, Xtr_s, Xte_s))
+
+        y_shufs = [rng.permutation(y64) for _ in range(n_shuf)]
+        n_workers = max(1, min(8, int(os.cpu_count() or 1), n_shuf))
+        if n_workers >= 2 and n_shuf >= 16:
+            chunks: list[list[np.ndarray]] = [
+                y_shufs[i::n_workers] for i in range(n_workers)
+            ]
+            chunks = [c for c in chunks if c]
+            with ProcessPoolExecutor(max_workers=len(chunks), initializer=_null_worker_init) as ex:
+                futs = [
+                    ex.submit(
+                        _run_null_shuffle_chunk,
+                        ch, precomp_folds, seized, n_classes, h_prior_bits, symbol_duration_s, alpha_grid, seed,
+                    )
+                    for ch in chunks
+                ]
+                for fut in futs:
+                    null_vals.extend(fut.result())
+        else:
+            null_vals = _run_null_shuffle_chunk(
+                y_shufs, precomp_folds, seized, n_classes, h_prior_bits, symbol_duration_s, alpha_grid, seed
+            )
 
     if null_vals:
         null_mean = float(np.mean(null_vals))
@@ -518,7 +644,7 @@ def evaluate_capacity_point(
     cbf_sigma_max_ceiling: float | None = None,
     return_confusion: bool = False,
     track_zone5_muting: bool = False,
-    n_null_shuffles: int = 20,
+    n_null_shuffles: int = 200,
     seed: int = 20261215,
     lib_path: Path | None = None,
 ) -> tuple[CapacityPoint, list[list[int]] | None]:
@@ -661,7 +787,7 @@ def evaluate_capacity_point(
         extra["healthy_15zones_mean_zap_uA"] = float(np.mean(healthy_uA_samples)) if healthy_uA_samples else 0.0
         extra["zone5_mean_oracle_Hz"] = float(np.mean(z5_rate_peaks)) if z5_rate_peaks else 0.0
 
-    # 1. Stage-1 Noisy Demixed Mode-Rate Barber-Agakov MI Lower Bound (with 20 permutation nulls)
+    # 1. Stage-1 Noisy Demixed Mode-Rate Barber-Agakov MI Lower Bound (with n_null_shuffles permutation nulls)
     ba = compute_safe_barber_agakov_cv(
         X_demix,
         trial_ids,
@@ -905,13 +1031,14 @@ def _plot_capacity_pareto(
             ax.annotate(
                 lbl_e,
                 (p_e.seizure_trial_pct, p_e.safe_bits_per_s),
-                xytext=(16.5, float(y_txt)),
+                xytext=(18.5, float(y_txt)),
                 color=col_e,
                 fontsize=6.35,
                 fontweight="bold" if is_bold else "normal",
                 ha="left",
                 va="center",
-                arrowprops=dict(arrowstyle="-", color=col_e, lw=0.70, alpha=0.80),
+                bbox=dict(boxstyle="round,pad=0.12", facecolor=BG_FIG, edgecolor="none", alpha=0.88),
+                arrowprops=dict(arrowstyle="-", color=col_e, lw=0.70, alpha=0.80, relpos=(0.0, 0.5)),
             )
 
     breach_idx = 0
@@ -982,7 +1109,8 @@ def _plot_capacity_pareto(
     theo_max = float(np.log2(len(symbol_names)) / (r2_pts[0].symbol_duration_ms * 1e-3))
     non_seiz_pts = [p for p in r2_pts if p.seizure_trial_pct < 5.0]
     null_mean = float(np.mean([p.shuffle_null_bits_per_s_mean for p in (non_seiz_pts or r2_pts)]))
-    ax.axhline(0.0, color=TEXT_DIM, ls="--", lw=1.05, label=f"20x Shuffle Null (non-seized mean={null_mean:+.2f} b/s)")
+    n_shuf_lbl = int((non_seiz_pts or r2_pts)[0].extra.get("n_null_shuffles", 0))
+    ax.axhline(0.0, color=TEXT_DIM, ls="--", lw=1.05, label=f"{n_shuf_lbl}x Shuffle Null (non-seized mean={null_mean:+.2f} b/s)")
     ax.axhline(theo_max, color=BLUE, ls=":", lw=1.0, alpha=0.70, label=f"Theoretical Max ({theo_max:.1f} b/s)")
 
     ax.set_xlim(-5.0, 108.0)
@@ -1057,8 +1185,9 @@ def _plot_capacity_pareto(
                 lbl = "0"
                 col = TEXT_DIM
             ax.text(
-                cx, bv + ev + 0.75, lbl, ha="center", va="bottom",
-                color=col, fontsize=5.7, fontweight="bold" if is_cbf else "normal",
+                cx, bv + ev + 1.15, lbl, ha="center", va="bottom",
+                color=col, fontsize=5.6, fontweight="bold" if is_cbf else "normal",
+                bbox=dict(boxstyle="square,pad=0.06", facecolor=BG_AX, edgecolor="none", alpha=0.78),
             )
 
     ax.axhline(theo_max, color=BLUE, ls=":", lw=1.0, alpha=0.70, label=f"Theoretical Max ({theo_max:.1f} b/s)")
@@ -1175,7 +1304,7 @@ def _plot_capacity_pareto(
 
     cm_non_seiz = int(cm_point.extra.get("cm_non_seized_trials", cm_point.n_trials))
     null_p = float(cm_point.extra.get("shuffle_null_p_value", 1.0))
-    n_shuf = int(cm_point.extra.get("n_null_shuffles", 20))
+    n_shuf = int(cm_point.extra.get("n_null_shuffles", 200))
     if cm_non_seiz < max(24, int(0.15 * cm_point.n_trials)) or cm_point.safe_bits_per_s <= 1e-6:
         best_safe_cbf = max((p for p in r2_pts if p.mode == "SHIELDED_CBF" and p.seizure_trial_pct < 5.0), key=lambda p: p.safe_bits_per_s, default=None)
         src_28 = next((p for p in r2_pts if p.mode == "SIMPLE_RATE_CLAMP" and p.cbf_rate_ceiling_Hz is not None and p.cbf_rate_ceiling_Hz < 30.0), None)
@@ -1221,7 +1350,7 @@ def run_capacity_evaluation(
     results_dir: Path = Path("results"),
     n_trials: int = 480,
     symbol_ticks: int = 140,
-    n_null_shuffles: int = 20,
+    n_null_shuffles: int = 200,
     seed: int = 20261215,
     lib_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -1530,7 +1659,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Run Noisy Stage-1 Mode-Separability MI & Phosphene-Decoding Audit.")
     parser.add_argument("--trials", type=int, default=480, help="Number of held-out trials per controller point (>= 480)")
     parser.add_argument("--symbol-ticks", type=int, default=140, help="Ticks per symbol (140 = 70 ms -> 42.86 bits/s max for K=8)")
-    parser.add_argument("--null-shuffles", type=int, default=20, help="Label-shuffled permutation nulls per operating point (default: 20)")
+    parser.add_argument("--null-shuffles", type=int, default=200, help="Label-shuffled permutation nulls per operating point (default: 200)")
     parser.add_argument("--seed", type=int, default=20261215, help="Deterministic RNG seed")
     parser.add_argument("--results-dir", type=Path, default=Path("results"), help="Output directory")
     parser.add_argument("--lib-path", type=Path, default=None, help="Optional explicit path to writein_core library")

@@ -1,0 +1,62 @@
+===========================================================================
+ writein-modem Real-Time Closed-Loop SIL Benchmark & Hardware Audit
+===========================================================================
+ GPU: NVIDIA L4 (sm_89) | Neurons: 16384 | Sync: spin | Rollback Snap: 1800 B | Passive Boot: 240 ticks
+ Mode: shielded_cbf      | TDM: 20 ticks (100 Hz) | Coating: SIROF/IrOx | Main I/O: PCIe Host-DMA SIL (20.5KB H2D+D2H)
+ Ticks: 100000 measured (50.00 s bio-time) + 15900 warmup | Seed: 20261215
+ Faults: exc=1.00x, gaba=1.00x, Z=1.00x, asic_pwr=1.00x
+---------------------------------------------------------------------------
+ Main Run Latency (ms) |    p50    |    p95    |    p99    |   p99.9   |    max
+---------------------------------------------------------------------------
+ Host Wall-Clock       |   0.0699  |   0.2048  |   0.2892  |   0.2921  |   0.3037
+ GPU Compute (Event)   |   0.0632  |    ---    |   0.2827  |   0.2843  |   0.2938
+ Compute+DMA+0.85ms(*) |   0.9199  |   1.0548  |   1.1392  |   1.1421  |   1.1537
+   Per-TDM-Slot Wall   | Slot 0 (Zap CBF-QP)   : p50=0.1598 p99=0.1757 max=0.1862 ms (n=5000)
+                       | Slot 19 (Pre-Zap MPC) : p50=0.2833 p99=0.2943 max=0.3037 ms | +0.85ms p50=1.1333 max=1.1537 (n=5000)
+                       | Listen Slots          : p50=0.0694 p99=0.1007 max=0.2011 ms (n=90000)
+   Paired In-VRAM SIL  | host p50=0.0574 p99.9=0.2840 | total p99.9=1.1340 ms (100.000% <2ms)
+   Paired PCIe DMA SIL | host p50=0.0699 p99.9=0.2921 | total p99.9=1.1421 ms (100.000% <2ms)
+   Paced 0.50ms RT SIL | n=5000 (mean period=0.5000 ms, overruns=0) | host p50=0.0713 p99=0.2901 p99.9=0.2945 max=0.3563 ms
+                       | Paced Slot 0 Zap max=0.1809 ms | Slot 19 MPC p50=0.2853 max=0.3563 ms | Listen p50=0.0709 ms
+ (*) Compute+DMA + Assumed 0.85ms Front-End Const (Excludes RF/ADC/EMA):
+     0.50 ms ADC framing + 0.35 ms causal alg lag + host_wall_ms.
+     Wired/on-head PCIe Host-DMA SIL fits <2.0 ms with 20,480 B/tick; wireless
+     split-implant must run Stage 1 on-implant (1024ch@20kHz = 327.68 Mbps > RF).
+---------------------------------------------------------------------------
+ Software Deadline Gate (>1.80ms): 0 / 100000 (0.0000%)
+ Hard Miss              (>2.00ms): 0 / 100000 (0.0000%)
+ Linux VM Forensics    : CPU %steal = 0.000% | involuntary ctx switches = 202
+   Stage 3 GPU WCET clipped  (120+72, cold, n=30): p50=1.2569 p99=1.2613 max=1.2616 ms vs 2.0000 ms (iters=192, fb=30, int=0, gen=1224)
+   Stage 3 GPU WCET interior (120+72, cold, n=30): p50=0.6390 p99=0.6418 max=0.6420 ms vs 2.0000 ms (iters=192, fb=30, int=1224, gen=0)
+---------------------------------------------------------------------------
+ Hardware Portability & Embedded Sizing Profile:
+   Stage 0 Plant (Sparse CSR Cortex - TESTBENCH ONLY) : 0.0833 ms/tick GPU
+   PCIe Host-DMA SIL I/O (20,480 B H2D + 512 B D2H)   : 0.0111 ms/transfer GPU
+   Stage 1 Isolated (Causal Online ERAASR + OMP)      : 0.0350 ms/tick GPU |  984.3 KB persist +  51.9 KB work
+   Stage 2 Isolated (TDM-Amortized RLS + FISTA MPC)   : 0.0142 ms/tick GPU |   56.3 KB persist +  40.8 KB work
+   Stage 3 Isolated (TDM Avg / ACTIVE BINDING QP GPU) : 0.0113 / 0.0888 ms GPU |   2.9 KB persist +  23.3 KB work
+   Controller Fused Graph / TDM Super-Graph (w/ Zap)  : 0.0813 ms / 0.0799 ms/tick
+   Total Controller SRAM (0 Hot-Loop Heap Allocs)     : 1043.5 KB persist + 1800 B rollback + 115.9 KB work = 1161.2 KB
+   Controller Persist + Rollback Snapshot SRAM        : 1070364 B (1068564 + 1800 B)
+   Stage 3 Host 1-Core CPU (7a: 17-Constr QP ONLY)    : p50=251.0 us | p99.9=328.7 us | max=352.6 us
+   Stage 3 Host 1-Core CPU (7b: FULL 5-Layer+B->G+QP) : p50=326.1 us | p99.9=405.5 us | 7a+7b max_viol=0.00e+00, fb=0
+   Embedded Sizing Note: Desktop x86-64 (i9/Xeon @ 3-5 GHz AVX2/FMA) is
+     ~50-150x faster than a 10 mW Cortex-M33 @ 64-100 MHz (where dense 17x128
+     scalar FP32 QP takes ~3.5-8.2 ms). Sub-0.2 ms on-implant Stage 3 Layer 5
+     requires a custom fixed-point MAC ASIC (~10-20 kGates) or sparse 4-zone G.
+---------------------------------------------------------------------------
+ Clinical Safety & Cortical Audit (STAGE 0 PLANT GROUND TRUTH):
+   Oracle Seizure Ticks (Global/Focal): 0 / 100000 (focal=0, peak_mode=30.8 Hz)
+   Oracle Electrochem Violations      : 0 / 100000
+   Plant Max Charge / Phase           : 2.744 nC   (limit <= 4.0 nC)
+   Plant Max |V_pol| (vs S3 est)      : 0.234 V    (S3 est=0.400 V, window [-0.6, +0.8] V)
+   Plant Max |V_rail|                 : 1.966 V    (limit <= 4.0 V)
+   Plant Max DC Leakage               : 1.279 nA   (limit <= 5.0 nA)
+   Plant Max Delta Temp (vs S3 est)   : 0.0864 C    (S3 est=0.1378 C, limit < 1.0 C)
+   Plant Max Net Return Current       : 600.00 uA   (limit <= 600 uA)
+   CBF Interventions / Zone Clamp     : 897 | Zone-Clamp Zaps: 0 | QP Shrink Fallback: 0/5000 (0.00%)
+   Avg QP Iters / Gate / Non-Finite   : 33.4 | Software Deadline Gate Trips: 0 | Non-Finite Faults: 0
+   Mean Oracle/Demix Rate             : 9.21 / 8.38 Hz | Zap Stim: 4.69 uA (last 20%: 4.69 uA) | MSE: 0.0395
+===========================================================================
+Wrote JSON summary to: results_final/bench_rt_summary.json
+Wrote telemetry CSV to: /tmp/bench_rt_ticks.csv

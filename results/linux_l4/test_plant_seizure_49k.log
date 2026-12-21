@@ -1,0 +1,37 @@
+SUMMARY: 3/3 PASS (rcs=[0, 0, 0])
+
+=== build_49k/bin/test_plant_seizure RUN 1 (rc=0) ===
+[PASS] Scenario A: Healthy 1.0x calm (7.17 Hz, 0 seiz) + crisp tracking (stim=3.18 uA, target=15.18 vs bg=7.95 Hz)
+[PASS] Scenario B: Global 2.5x stress - calm u=0 rest (11.6Hz, 0 seiz), UNSHIELDED seized (2286 ticks, peak=112.0Hz) with u=0 afterdischarge (790 ticks, late=107.5Hz), SHIELDED 0 seizures (cbf=299, zone_clamp=126, per-zap fallback=1.67% <= 2.5%)
+       Scenario C Focal Wavefront Audit (peak / late-mean Hz):
+         UNSHIELDED_MPC: Z5(focal)=122.0/120.7 | Adj Z1=75.8/73.9, Z4=76.4/73.5, Z6=71.8/65.6, Z9=71.6/64.7 (adj_peak_avg=73.9 Hz)
+         SHIELDED_CBF  : Z5(focal)=38.1/30.2 | Adj Z1=15.3/10.3, Z4=13.4/8.9, Z6=13.0/9.4, Z9=13.0/8.2 (adj_peak_avg=13.7 Hz)
+[PASS] Scenario C: Focal seizure (zone 5, 3.5x) - UNSHIELDED focal runaway (2579 ticks, peak_mode=137.8Hz) suppressed by SHIELDED_CBF (focal=0, peak_mode=46.0Hz, zone_clamp=19, fb=0)
+[PASS] Scenario D: 15,000-tick sustained-stimulation verified - CBF sustained 4.69 uA (ticks 12k-15k) and beat calibrated OPEN_LOOP under fading (MSE 0.17270 < 0.20529, 0 seiz)
+[PASS] Scenario E: Software Deadline Gate blocked exact Zap tick 60 (4.69uA -> 0.00uA, 0.00nC), recovered at tick 80 (4.69uA), and 0.01ms rollback matched passive ref (plant_T=0.00111C, s3_T=0.03012C vs ref=0.03012C, vpol=0.1000V)
+ALL TEST_PLANT_SEIZURE CHECKS PASSED.
+
+
+=== build_49k/bin/test_plant_seizure RUN 2 (rc=0) ===
+[PASS] Scenario A: Healthy 1.0x calm (7.17 Hz, 0 seiz) + crisp tracking (stim=2.96 uA, target=15.52 vs bg=7.99 Hz)
+[PASS] Scenario B: Global 2.5x stress - calm u=0 rest (11.6Hz, 0 seiz), UNSHIELDED seized (2286 ticks, peak=112.3Hz) with u=0 afterdischarge (790 ticks, late=107.5Hz), SHIELDED 0 seizures (cbf=299, zone_clamp=177, per-zap fallback=0.33% <= 2.5%)
+       Scenario C Focal Wavefront Audit (peak / late-mean Hz):
+         UNSHIELDED_MPC: Z5(focal)=121.7/120.7 | Adj Z1=76.3/73.6, Z4=76.3/73.5, Z6=71.7/65.3, Z9=71.3/64.9 (adj_peak_avg=73.9 Hz)
+         SHIELDED_CBF  : Z5(focal)=37.5/30.0 | Adj Z1=12.1/9.5, Z4=13.5/9.5, Z6=12.6/8.9, Z9=13.4/9.1 (adj_peak_avg=12.9 Hz)
+[PASS] Scenario C: Focal seizure (zone 5, 3.5x) - UNSHIELDED focal runaway (2579 ticks, peak_mode=137.8Hz) suppressed by SHIELDED_CBF (focal=0, peak_mode=46.0Hz, zone_clamp=17, fb=0)
+[PASS] Scenario D: 15,000-tick sustained-stimulation verified - CBF sustained 4.69 uA (ticks 12k-15k) and beat calibrated OPEN_LOOP under fading (MSE 0.17112 < 0.20529, 0 seiz)
+[PASS] Scenario E: Software Deadline Gate blocked exact Zap tick 60 (4.69uA -> 0.00uA, 0.00nC), recovered at tick 80 (4.69uA), and 0.01ms rollback matched passive ref (plant_T=0.00111C, s3_T=0.03012C vs ref=0.03012C, vpol=0.1000V)
+ALL TEST_PLANT_SEIZURE CHECKS PASSED.
+
+
+=== build_49k/bin/test_plant_seizure RUN 3 (rc=0) ===
+[PASS] Scenario A: Healthy 1.0x calm (7.17 Hz, 0 seiz) + crisp tracking (stim=2.98 uA, target=15.74 vs bg=7.87 Hz)
+[PASS] Scenario B: Global 2.5x stress - calm u=0 rest (11.6Hz, 0 seiz), UNSHIELDED seized (2286 ticks, peak=112.1Hz) with u=0 afterdischarge (790 ticks, late=107.5Hz), SHIELDED 0 seizures (cbf=299, zone_clamp=174, per-zap fallback=1.67% <= 2.5%)
+       Scenario C Focal Wavefront Audit (peak / late-mean Hz):
+         UNSHIELDED_MPC: Z5(focal)=121.6/120.7 | Adj Z1=75.9/73.8, Z4=76.2/73.5, Z6=71.9/65.7, Z9=71.4/64.7 (adj_peak_avg=73.9 Hz)
+         SHIELDED_CBF  : Z5(focal)=37.6/31.7 | Adj Z1=14.4/9.8, Z4=13.2/9.9, Z6=13.3/9.2, Z9=13.4/8.6 (adj_peak_avg=13.6 Hz)
+[PASS] Scenario C: Focal seizure (zone 5, 3.5x) - UNSHIELDED focal runaway (2579 ticks, peak_mode=137.8Hz) suppressed by SHIELDED_CBF (focal=0, peak_mode=46.0Hz, zone_clamp=18, fb=0)
+[PASS] Scenario D: 15,000-tick sustained-stimulation verified - CBF sustained 4.69 uA (ticks 12k-15k) and beat calibrated OPEN_LOOP under fading (MSE 0.17261 < 0.20529, 0 seiz)
+[PASS] Scenario E: Software Deadline Gate blocked exact Zap tick 60 (4.69uA -> 0.00uA, 0.00nC), recovered at tick 80 (4.69uA), and 0.01ms rollback matched passive ref (plant_T=0.00111C, s3_T=0.03012C vs ref=0.03012C, vpol=0.1000V)
+ALL TEST_PLANT_SEIZURE CHECKS PASSED.
+

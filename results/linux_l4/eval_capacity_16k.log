@@ -1,0 +1,40 @@
+=== REGIME 1: Sustained V1 Fading (Nominal 1.0x, 6000-tick pre-habituation) ===
+[sustained_fading] OL 2 uA                  | MI= 15.26±2.06 b/s (null=-0.41, p=0.005) | s1Acc= 52.9% phosAcc= 92.7% | seiz=  0.0% (pkM= 18.4Hz) | sSSIM=0.100 | zc=0.0% fb=0.00% | 47.4s
+[sustained_fading] OL 4 uA                  | MI= 23.87±1.14 b/s (null=-0.43, p=0.005) | s1Acc= 67.9% phosAcc= 97.7% | seiz=  0.0% (pkM= 20.9Hz) | sSSIM=0.123 | zc=0.0% fb=0.00% | 49.3s
+[sustained_fading] OL 5 uA                  | MI= 28.53±1.04 b/s (null=-0.42, p=0.005) | s1Acc= 75.8% phosAcc= 97.7% | seiz=  0.0% (pkM= 21.7Hz) | sSSIM=0.132 | zc=0.0% fb=0.00% | 49.9s
+[sustained_fading] OL 8 uA                  | MI= 34.17±1.72 b/s (null=-0.43, p=0.005) | s1Acc= 85.6% phosAcc= 99.6% | seiz=  0.0% (pkM= 27.5Hz) | sSSIM=0.153 | zc=0.0% fb=0.00% | 50.3s
+[sustained_fading] OL 10 uA                 | MI= 37.40±1.47 b/s (null=-0.42, p=0.005) | s1Acc= 90.4% phosAcc= 99.8% | seiz=  0.0% (pkM= 28.8Hz) | sSSIM=0.166 | zc=0.0% fb=0.00% | 49.9s
+[sustained_fading] OL 15 uA                 | MI= 40.64±0.78 b/s (null=-0.40, p=0.005) | s1Acc= 96.2% phosAcc= 99.4% | seiz=  0.0% (pkM= 33.9Hz) | sSSIM=0.185 | zc=0.0% fb=0.00% | 46.7s
+[sustained_fading] OL 20 uA                 | MI= 41.36±0.18 b/s (null=-0.42, p=0.005) | s1Acc= 97.9% phosAcc= 99.8% | seiz=  0.0% (pkM= 36.7Hz) | sSSIM=0.190 | zc=0.0% fb=0.00% | 42.9s
+[sustained_fading] Static Clamp             | MI= 41.78±0.71 b/s (null=-0.40, p=0.005) | s1Acc= 98.3% phosAcc=100.0% | seiz=  0.0% (pkM= 50.6Hz) | sSSIM=0.178 | zc=0.0% fb=0.00% | 37.7s
+[sustained_fading] Unshielded MPC           | MI= 41.69±0.61 b/s (null=-0.41, p=0.005) | s1Acc= 98.8% phosAcc=100.0% | seiz=  0.0% (pkM= 41.0Hz) | sSSIM=0.197 | zc=0.0% fb=0.00% | 41.3s
+[sustained_fading] Simple Rate Clamp        | MI= 42.23±0.32 b/s (null=-0.40, p=0.005) | s1Acc= 99.4% phosAcc= 99.8% | seiz=  0.0% (pkM= 40.7Hz) | sSSIM=0.189 | zc=0.0% fb=0.00% | 39.8s
+[sustained_fading] Shielded CBF (Default)   | MI= 42.08±0.35 b/s (null=-0.41, p=0.005) | s1Acc= 99.0% phosAcc= 99.8% | seiz=  0.0% (pkM= 37.0Hz) | sSSIM=0.215 | zc=1.2% fb=0.00% | 41.5s
+=== REGIME 2: Global Hyperexcitability (exc=2.5x, gaba=0.65, tdm=10) ===
+[global_hyperexc_2p5] OL 2 uA                  | MI= 40.06±1.09 b/s (null=-0.43, p=0.005) | s1Acc= 97.3% phosAcc= 98.8% | seiz=  0.0% (pkM= 30.2Hz) | sSSIM=0.292 | zc=0.0% fb=0.00% | 56.4s
+[global_hyperexc_2p5] OL 4 uA                  | MI= 41.60±0.44 b/s (null=-0.42, p=0.005) | s1Acc= 98.5% phosAcc= 99.6% | seiz=  0.0% (pkM= 34.7Hz) | sSSIM=0.321 | zc=0.0% fb=0.00% | 53.0s
+[global_hyperexc_2p5] OL 5 uA                  | MI= 42.13±0.70 b/s (null=-0.40, p=0.005) | s1Acc= 99.2% phosAcc= 99.2% | seiz=  0.0% (pkM= 42.2Hz) | sSSIM=0.334 | zc=0.0% fb=0.00% | 50.8s
+[global_hyperexc_2p5] OL 8 uA                  | MI=  0.00±0.00 b/s (null=+0.00, p=1.000) | s1Acc=  0.0% phosAcc=  0.0% | seiz= 99.0% (pkM=131.4Hz) | sSSIM=0.003 | zc=0.0% fb=0.00% | 19.9s
+[global_hyperexc_2p5] OL 10 uA                 | MI=  0.00±0.00 b/s (null=+0.00, p=1.000) | s1Acc=  0.0% phosAcc=  0.0% | seiz= 99.0% (pkM=136.8Hz) | sSSIM=0.003 | zc=0.0% fb=0.00% | 19.1s
+[global_hyperexc_2p5] OL 15 uA                 | MI=  0.00±0.00 b/s (null=+0.00, p=1.000) | s1Acc=  0.0% phosAcc=  0.0% | seiz= 99.4% (pkM=145.0Hz) | sSSIM=0.002 | zc=0.0% fb=0.00% | 18.0s
+[global_hyperexc_2p5] OL 20 uA                 | MI=  0.00±0.00 b/s (null=+0.00, p=1.000) | s1Acc=  0.0% phosAcc=  0.0% | seiz= 99.4% (pkM=155.3Hz) | sSSIM=0.002 | zc=0.0% fb=0.00% | 17.7s
+[global_hyperexc_2p5] Static Clamp             | MI=  0.00±0.00 b/s (null=+0.00, p=1.000) | s1Acc=  0.0% phosAcc=  0.0% | seiz= 99.4% (pkM=168.5Hz) | sSSIM=0.002 | zc=0.0% fb=0.00% | 17.7s
+[global_hyperexc_2p5] Unshielded MPC           | MI= 42.53±0.30 b/s (null=-0.41, p=0.005) | s1Acc= 99.6% phosAcc= 98.5% | seiz=  0.0% (pkM= 69.5Hz) | sSSIM=0.404 | zc=0.0% fb=0.00% | 42.5s
+[global_hyperexc_2p5] Simple Rate Clamp        | MI= 42.64±0.09 b/s (null=-0.40, p=0.005) | s1Acc=100.0% phosAcc= 99.4% | seiz=  0.0% (pkM= 48.3Hz) | sSSIM=0.334 | zc=0.0% fb=0.00% | 39.2s
+[global_hyperexc_2p5] Simple Rate Clamp 28 Hz  | MI= 40.85±0.47 b/s (null=-0.40, p=0.005) | s1Acc= 96.9% phosAcc= 99.4% | seiz=  0.0% (pkM= 46.2Hz) | sSSIM=0.310 | zc=0.0% fb=0.00% | 38.6s
+[global_hyperexc_2p5] CBF 28 Hz                | MI= 27.36±2.96 b/s (null=-0.44, p=0.005) | s1Acc= 74.0% phosAcc= 97.7% | seiz=  0.0% (pkM= 41.6Hz) | sSSIM=0.304 | zc=87.9% fb=0.04% | 49.2s
+[global_hyperexc_2p5] CBF 32 Hz                | MI= 34.77±3.14 b/s (null=-0.43, p=0.005) | s1Acc= 87.9% phosAcc= 98.1% | seiz=  0.0% (pkM= 50.3Hz) | sSSIM=0.319 | zc=77.3% fb=0.04% | 44.7s
+[global_hyperexc_2p5] CBF 38 Hz [Default]      | MI= 41.54±0.50 b/s (null=-0.40, p=0.005) | s1Acc= 97.9% phosAcc= 98.1% | seiz=  0.0% (pkM= 49.7Hz) | sSSIM=0.342 | zc=54.4% fb=0.01% | 39.9s
+[global_hyperexc_2p5] CBF 48 Hz                | MI= 42.39±0.28 b/s (null=-0.41, p=0.005) | s1Acc= 99.6% phosAcc= 97.9% | seiz=  0.0% (pkM= 57.3Hz) | sSSIM=0.375 | zc=35.9% fb=0.00% | 41.5s
+=== REGIME 3: Localized Focal Zone-5 Hyperexcitability (3.5x, gaba=0.70, tdm=10) ===
+[focal_zone5_3p5] OL 2 uA                  | MI= 34.67±2.28 b/s (null=-0.41, p=0.005) | s1Acc= 86.7% phosAcc= 99.8% | seiz=  0.0% (pkM= 39.9Hz) | sSSIM=0.248 | zc=0.0% fb=0.00% | 40.5s
+[focal_zone5_3p5] OL 4 uA                  | MI= 40.90±0.70 b/s (null=-0.43, p=0.005) | s1Acc= 97.3% phosAcc=100.0% | seiz=  0.0% (pkM= 48.5Hz) | sSSIM=0.262 | zc=0.0% fb=0.00% | 39.0s
+[focal_zone5_3p5] OL 5 uA                  | MI= 41.62±0.33 b/s (null=-0.42, p=0.005) | s1Acc= 97.9% phosAcc=100.0% | seiz=  0.0% (pkM= 51.9Hz) | sSSIM=0.268 | zc=0.0% fb=0.00% | 38.9s
+[focal_zone5_3p5] OL 10 uA                 | MI= 18.87±21.61 b/s (null=-0.45, p=0.005) | s1Acc= 45.0% phosAcc= 45.2% | seiz= 54.8% (pkM=140.2Hz) | sSSIM=0.131 | zc=0.0% fb=0.00% | 46.7s
+[focal_zone5_3p5] OL 15 uA                 | MI=  0.00±0.00 b/s (null=+0.00, p=1.000) | s1Acc=  0.0% phosAcc=  0.0% | seiz= 98.8% (pkM=144.6Hz) | sSSIM=0.004 | zc=0.0% fb=0.00% | 21.8s
+[focal_zone5_3p5] Static Clamp             | MI=  0.00±0.00 b/s (null=+0.00, p=1.000) | s1Acc=  0.0% phosAcc=  0.0% | seiz= 99.4% (pkM=161.0Hz) | sSSIM=0.002 | zc=0.0% fb=0.00% | 18.7s
+[focal_zone5_3p5] Unshielded MPC           | MI= 42.77±0.08 b/s (null=-0.41, p=0.005) | s1Acc=100.0% phosAcc= 99.0% | seiz=  0.0% (pkM= 73.0Hz) | sSSIM=0.319 | zc=0.0% fb=0.00% | 42.8s
+[focal_zone5_3p5] Simple Rate Clamp        | MI= 42.82±0.01 b/s (null=-0.40, p=0.005) | s1Acc=100.0% phosAcc= 98.1% | seiz=  0.0% (pkM= 61.8Hz) | sSSIM=0.299 | zc=0.0% fb=0.00% | 42.3s
+[focal_zone5_3p5] Shielded CBF (Default)   | MI= 42.81±0.05 b/s (null=-0.41, p=0.005) | s1Acc=100.0% phosAcc= 99.6% | seiz=  0.0% (pkM= 55.7Hz) | sSSIM=0.327 | zc=23.8% fb=0.00% | 41.4s
+[capacity] Wrote results_final/capacity_pareto.png
+[capacity] Wrote results_final/capacity_pareto.json and results_final/capacity_pareto.png in 1378.5s

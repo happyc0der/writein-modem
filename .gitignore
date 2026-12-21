@@ -33,7 +33,4 @@ Thumbs.db
 data/
 results/*.csv
 results/linux_l4/*.csv
-results/blindsight_demo.mp4
-results/linux_l4/*_linux.log
-!results/linux_l4/ptxas*.log
-!results/linux_l4/ctest_linux.log
+results/*.mp4

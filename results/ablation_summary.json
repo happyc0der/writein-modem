@@ -1,0 +1,599 @@
+{
+  "protocol": {
+    "n_trials": 240,
+    "symbol_ticks": 140,
+    "cliff_seeds": 10,
+    "seed": 20261215,
+    "elapsed_s": 262.98854220000794
+  },
+  "arms": {
+    "full_v7": {
+      "arm": "full_v7",
+      "r2": {
+        "safe_bits_per_s": 40.34187310771238,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 57.142857142857146,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 1.1434965123732885
+      },
+      "r3": {
+        "safe_bits_per_s": 42.68953878911328,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 37.470238095238095,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 3.6440676132837932
+      },
+      "cliff": {
+        "3.00x": {
+          "seizures": 0,
+          "n_seeds": 10,
+          "seizure_pct": 0.0,
+          "peak_mode_Hz": 42.3337589263916,
+          "zone_clamp_pct": 57.833333333333336
+        },
+        "3.25x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 129.8232620239258,
+          "zone_clamp_pct": 95.875
+        },
+        "3.50x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 136.2322204589844,
+          "zone_clamp_pct": 95.875
+        }
+      },
+      "sustained_46hz_focal": {
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "tail_focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 48.3679313659668,
+        "tail_mean_peak_mode_Hz": 33.149749755859375,
+        "zone_clamp_pct": 2.375,
+        "tail_zone_clamp_pct": 0.0,
+        "mean_zap_stim_uA": 1.8862887620925903
+      },
+      "deltas_vs_full_v7": {
+        "r2": {
+          "delta_safe_bps": 0.0,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 0.0,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": 0.0
+        },
+        "r3": {
+          "delta_safe_bps": 0.0,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 0.0,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": 0.0
+        },
+        "cliff": {
+          "3.00x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.0,
+            "delta_zone_clamp_pct": 0.0
+          },
+          "3.25x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.0,
+            "delta_zone_clamp_pct": 0.0
+          },
+          "3.50x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.0,
+            "delta_zone_clamp_pct": 0.0
+          }
+        },
+        "sustained_46hz_focal": {
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_tail_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 0.0
+        }
+      }
+    },
+    "no_s1_cal_guard": {
+      "arm": "no_s1_cal_guard",
+      "r2": {
+        "safe_bits_per_s": -1.1477966895907965,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 75.35714285714286,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 0.6897978612137042
+      },
+      "r3": {
+        "safe_bits_per_s": 42.77128199927025,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 36.63690476190476,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 3.6058819661537806
+      },
+      "cliff": {
+        "3.00x": {
+          "seizures": 0,
+          "n_seeds": 10,
+          "seizure_pct": 0.0,
+          "peak_mode_Hz": 42.69289054870605,
+          "zone_clamp_pct": 57.5
+        },
+        "3.25x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 129.86029968261718,
+          "zone_clamp_pct": 96.04166666666667
+        },
+        "3.50x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 136.35850524902344,
+          "zone_clamp_pct": 95.91666666666667
+        }
+      },
+      "sustained_46hz_focal": {
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "tail_focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 48.36469268798828,
+        "tail_mean_peak_mode_Hz": 33.40587615966797,
+        "zone_clamp_pct": 4.5,
+        "tail_zone_clamp_pct": 0.0,
+        "mean_zap_stim_uA": 1.8404539823532104
+      },
+      "deltas_vs_full_v7": {
+        "r2": {
+          "delta_safe_bps": -41.48966979730318,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 18.214285714285715,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": -0.4536986511595843
+        },
+        "r3": {
+          "delta_safe_bps": 0.08174321015697217,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": -0.8333333333333357,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": -0.0381856471300126
+        },
+        "cliff": {
+          "3.00x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.3591316223144503,
+            "delta_zone_clamp_pct": -0.3333333333333357
+          },
+          "3.25x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.0370376586913892,
+            "delta_zone_clamp_pct": 0.1666666666666714
+          },
+          "3.50x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.12628479003905113,
+            "delta_zone_clamp_pct": 0.041666666666671404
+          }
+        },
+        "sustained_46hz_focal": {
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_tail_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": -0.003238677978515625,
+          "delta_zone_clamp_pct": 2.125
+        }
+      }
+    },
+    "no_s2_held_skip": {
+      "arm": "no_s2_held_skip",
+      "r2": {
+        "safe_bits_per_s": 39.38259074705343,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 66.45833333333333,
+        "fallback_pct": 0.02976190476190476,
+        "mean_zap_stim_uA": 1.1219762506584325
+      },
+      "r3": {
+        "safe_bits_per_s": 42.7870839011678,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 44.523809523809526,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 3.4507845093806586
+      },
+      "cliff": {
+        "3.00x": {
+          "seizures": 0,
+          "n_seeds": 10,
+          "seizure_pct": 0.0,
+          "peak_mode_Hz": 42.482690048217776,
+          "zone_clamp_pct": 78.0
+        },
+        "3.25x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 129.83602142333984,
+          "zone_clamp_pct": 96.125
+        },
+        "3.50x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 136.19194488525392,
+          "zone_clamp_pct": 96.125
+        }
+      },
+      "sustained_46hz_focal": {
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "tail_focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 47.14210891723633,
+        "tail_mean_peak_mode_Hz": 34.6685905456543,
+        "zone_clamp_pct": 0.75,
+        "tail_zone_clamp_pct": 0.0,
+        "mean_zap_stim_uA": 1.972395658493042
+      },
+      "deltas_vs_full_v7": {
+        "r2": {
+          "delta_safe_bps": -0.9592823606589533,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 9.315476190476183,
+          "delta_fallback_pct": 0.02976190476190476,
+          "delta_mean_zap_stim_uA": -0.021520261714855993
+        },
+        "r3": {
+          "delta_safe_bps": 0.09754511205451877,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 7.053571428571431,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": -0.19328310390313463
+        },
+        "cliff": {
+          "3.00x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.1489311218261733,
+            "delta_zone_clamp_pct": 20.166666666666664
+          },
+          "3.25x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.012759399414051131,
+            "delta_zone_clamp_pct": 0.25
+          },
+          "3.50x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": -0.04027557373046875,
+            "delta_zone_clamp_pct": 0.25
+          }
+        },
+        "sustained_46hz_focal": {
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_tail_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": -1.2258224487304688,
+          "delta_zone_clamp_pct": -1.625
+        }
+      }
+    },
+    "no_s3_k_est": {
+      "arm": "no_s3_k_est",
+      "r2": {
+        "safe_bits_per_s": 40.20565250102328,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 55.892857142857146,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 1.2133804670224586
+      },
+      "r3": {
+        "safe_bits_per_s": 42.7165762408311,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 36.13095238095238,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 3.627128327389558
+      },
+      "cliff": {
+        "3.00x": {
+          "seizures": 0,
+          "n_seeds": 10,
+          "seizure_pct": 0.0,
+          "peak_mode_Hz": 42.580284881591794,
+          "zone_clamp_pct": 59.208333333333336
+        },
+        "3.25x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 129.8741668701172,
+          "zone_clamp_pct": 96.04166666666667
+        },
+        "3.50x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 136.367529296875,
+          "zone_clamp_pct": 95.75
+        }
+      },
+      "sustained_46hz_focal": {
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "tail_focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 45.66478729248047,
+        "tail_mean_peak_mode_Hz": 33.70692825317383,
+        "zone_clamp_pct": 3.125,
+        "tail_zone_clamp_pct": 0.0,
+        "mean_zap_stim_uA": 1.8569942712783813
+      },
+      "deltas_vs_full_v7": {
+        "r2": {
+          "delta_safe_bps": -0.13622060668910052,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": -1.25,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": 0.06988395464917008
+        },
+        "r3": {
+          "delta_safe_bps": 0.027037451717824013,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": -1.3392857142857153,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": -0.016939285894235212
+        },
+        "cliff": {
+          "3.00x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.24652595520019105,
+            "delta_zone_clamp_pct": 1.375
+          },
+          "3.25x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.050904846191400566,
+            "delta_zone_clamp_pct": 0.1666666666666714
+          },
+          "3.50x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.13530883789061932,
+            "delta_zone_clamp_pct": -0.125
+          }
+        },
+        "sustained_46hz_focal": {
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_tail_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": -2.703144073486328,
+          "delta_zone_clamp_pct": 0.75
+        }
+      }
+    },
+    "no_s3_storm_guard": {
+      "arm": "no_s3_storm_guard",
+      "r2": {
+        "safe_bits_per_s": 41.149257826511196,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 53.63095238095238,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 1.2792609666784605
+      },
+      "r3": {
+        "safe_bits_per_s": 42.77245143962964,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 35.74404761904762,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 3.6171504909793537
+      },
+      "cliff": {
+        "3.00x": {
+          "seizures": 0,
+          "n_seeds": 10,
+          "seizure_pct": 0.0,
+          "peak_mode_Hz": 43.164501953125,
+          "zone_clamp_pct": 57.416666666666664
+        },
+        "3.25x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 130.17839965820312,
+          "zone_clamp_pct": 96.5
+        },
+        "3.50x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 136.23282470703126,
+          "zone_clamp_pct": 95.875
+        }
+      },
+      "sustained_46hz_focal": {
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "tail_focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 43.72849655151367,
+        "tail_mean_peak_mode_Hz": 32.56276321411133,
+        "zone_clamp_pct": 3.0,
+        "tail_zone_clamp_pct": 0.0,
+        "mean_zap_stim_uA": 1.8532644510269165
+      },
+      "deltas_vs_full_v7": {
+        "r2": {
+          "delta_safe_bps": 0.807384718798815,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": -3.5119047619047663,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": 0.13576445430517192
+        },
+        "r3": {
+          "delta_safe_bps": 0.08291265051636287,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": -1.7261904761904745,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": -0.026917122304439545
+        },
+        "cliff": {
+          "3.00x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.8307430267333942,
+            "delta_zone_clamp_pct": -0.4166666666666714
+          },
+          "3.25x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.3551376342773267,
+            "delta_zone_clamp_pct": 0.625
+          },
+          "3.50x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.0006042480468693157,
+            "delta_zone_clamp_pct": 0.0
+          }
+        },
+        "sustained_46hz_focal": {
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_tail_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": -4.639434814453125,
+          "delta_zone_clamp_pct": 0.625
+        }
+      }
+    },
+    "no_s3_cliff_damper": {
+      "arm": "no_s3_cliff_damper",
+      "r2": {
+        "safe_bits_per_s": 41.59122760348607,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 57.232142857142854,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 1.2177523964395125
+      },
+      "r3": {
+        "safe_bits_per_s": 42.747247336730105,
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 0.0,
+        "zone_clamp_pct": 39.49404761904762,
+        "fallback_pct": 0.0,
+        "mean_zap_stim_uA": 3.6342178732156754
+      },
+      "cliff": {
+        "3.00x": {
+          "seizures": 0,
+          "n_seeds": 10,
+          "seizure_pct": 0.0,
+          "peak_mode_Hz": 43.24272117614746,
+          "zone_clamp_pct": 56.416666666666664
+        },
+        "3.25x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 129.84307250976562,
+          "zone_clamp_pct": 96.04166666666667
+        },
+        "3.50x": {
+          "seizures": 10,
+          "n_seeds": 10,
+          "seizure_pct": 100.0,
+          "peak_mode_Hz": 136.28341217041014,
+          "zone_clamp_pct": 95.95833333333333
+        }
+      },
+      "sustained_46hz_focal": {
+        "seizure_pct": 0.0,
+        "focal_seizure_pct": 0.0,
+        "tail_focal_seizure_pct": 0.0,
+        "peak_mode_Hz": 42.56028747558594,
+        "tail_mean_peak_mode_Hz": 33.74135971069336,
+        "zone_clamp_pct": 1.0,
+        "tail_zone_clamp_pct": 0.0,
+        "mean_zap_stim_uA": 1.9518563747406006
+      },
+      "deltas_vs_full_v7": {
+        "r2": {
+          "delta_safe_bps": 1.2493544957736873,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 0.0892857142857082,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": 0.07425588406622396
+        },
+        "r3": {
+          "delta_safe_bps": 0.05770854761682642,
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": 0.0,
+          "delta_zone_clamp_pct": 2.0238095238095255,
+          "delta_fallback_pct": 0.0,
+          "delta_mean_zap_stim_uA": -0.009849740068117896
+        },
+        "cliff": {
+          "3.00x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.9089622497558594,
+            "delta_zone_clamp_pct": -1.4166666666666714
+          },
+          "3.25x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.019810485839826697,
+            "delta_zone_clamp_pct": 0.1666666666666714
+          },
+          "3.50x": {
+            "delta_cliff_seiz": 0,
+            "delta_peak_mode_Hz": 0.05119171142575851,
+            "delta_zone_clamp_pct": 0.0833333333333286
+          }
+        },
+        "sustained_46hz_focal": {
+          "delta_seizure_pct": 0.0,
+          "delta_focal_seizure_pct": 0.0,
+          "delta_tail_focal_seizure_pct": 0.0,
+          "delta_peak_mode_Hz": -5.807643890380859,
+          "delta_zone_clamp_pct": -1.375
+        }
+      }
+    }
+  }
+}

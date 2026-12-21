@@ -35,6 +35,8 @@ struct Stage3SafetyShield {
     float* d_dc_est_nC{nullptr};     // [WI_N_STIM_ACTIVE] tracked residual charge imbalance (nC)
     float* d_temp_est_C{nullptr};    // [WI_N_HEAT_ZONES] 16-zone conservative bioheat estimate (deg C)
     float* d_k_est{nullptr};         // [WI_N_HEAT_ZONES] 16-zone slow extracellular-K+ proxy state
+    float* d_sigma_prev{nullptr};    // [1] causal EWMA of ||A_t||_2 for spectral-velocity cliff damping (4 B)
+    float* d_zone_rearm{nullptr};    // [WI_N_HEAT_ZONES] causal post-clamp re-arm slew factor in [0, 1] (64 B)
     uint8_t* d_fault_latched{nullptr}; // [WI_N_STIM_ACTIVE] causally latched open/short channel faults
     float* d_qp_dual_warm{nullptr};  // [WI_CBF_MAX_CONSTR] warm-started dual multipliers
     float* d_u_safe{nullptr};        // [WI_N_STIM_ACTIVE] verified safe stim output u* (uA)

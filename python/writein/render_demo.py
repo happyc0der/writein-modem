@@ -89,8 +89,10 @@ COL_MAGENTA = "#f778ba"
 
 
 def _build_footer_text(results_dir: Path) -> str:
-    """Dynamically read PCIe Host-DMA SIL p50 from bench_rt_summary.json (fallback N/A)."""
+    """Dynamically read n_ticks, io_mode_label, and p50 from bench_rt_summary.json (fallback N/A)."""
     p50_str = "N/A"
+    n_ticks_str = "N/A"
+    io_label_str = "N/A"
     summary_path = results_dir / "bench_rt_summary.json"
     if summary_path.is_file():
         try:
@@ -98,12 +100,20 @@ def _build_footer_text(results_dir: Path) -> str:
             val = data.get("total_p50_ms")
             if isinstance(val, (int, float)) and np.isfinite(val):
                 p50_str = f"{float(val):.2f} ms"
+            nt = data.get("n_ticks")
+            if isinstance(nt, int) and nt > 0:
+                n_ticks_str = f"{nt // 1000}k-tick" if nt >= 1000 and nt % 1000 == 0 else f"{nt}-tick"
+            io_lbl = data.get("io_mode_label")
+            if isinstance(io_lbl, str) and io_lbl.strip():
+                io_label_str = io_lbl.strip()
         except Exception:
             p50_str = "N/A"
+            n_ticks_str = "N/A"
+            io_label_str = "N/A"
     return (
-        f"Offline deterministic sim capture (Software Deadline Gate=100ms for Matplotlib I/O; "
-        f"100k-tick PCIe Host-DMA SIL p50={p50_str} in bench_rt)  |  "
-        f"Stage-0 Plant Ground-Truth Telemetry"
+        f"Offline deterministic sim capture (DL Gate=100ms for Matplotlib I/O; "
+        f"{n_ticks_str} {io_label_str} p50={p50_str} in bench_rt)  |  "
+        f"lit = actively clamping; dim = within margin  |  Stage-0 Plant Ground Truth"
     )
 
 
@@ -260,12 +270,12 @@ class _HudChrome:
         )
 
         fig.text(
-            0.020, 0.916, "SHIELD:",
-            color=TEXT_DIM, fontsize=7.8, fontweight="bold", family="monospace", ha="left", va="center",
+            0.020, 0.916, "ACTIVE CLAMPS:",
+            color=TEXT_DIM, fontsize=7.4, fontweight="bold", family="monospace", ha="left", va="center",
         )
         self.pill_artists: list[tuple[SafetyFlag, str, Any]] = []
-        x0 = 0.112
-        dx = 0.074
+        x0 = 0.140
+        dx = 0.072
         for idx, (label, flag, col) in enumerate(self.PILLS):
             txt = fig.text(
                 x0 + idx * dx, 0.916, f" {label} ",

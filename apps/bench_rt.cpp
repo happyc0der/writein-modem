@@ -23,6 +23,29 @@
   #include <sys/resource.h>
 #endif
 
+extern "C" {
+WRITEIN_API void wi_internal_get_device_info(
+    char* out_gpu_name,
+    int32_t name_buf_bytes,
+    int32_t* out_sm_major,
+    int32_t* out_sm_minor,
+    int32_t* out_sync_mode,
+    int32_t* out_n_neurons,
+    uint32_t* out_rollback_sram_bytes
+);
+WRITEIN_API int32_t wi_internal_bench_stage3_wcet_120_72(
+    int32_t n_runs,
+    int32_t qp_mode,
+    double* out_p50_ms,
+    double* out_p99_ms,
+    double* out_max_ms,
+    int32_t* out_iters_used,
+    int32_t* out_fb_count,
+    int32_t* out_int_count,
+    int32_t* out_gen_count
+);
+}
+
 namespace {
 
 double quantile_sorted(const std::vector<double>& sorted, double q) {
@@ -289,7 +312,12 @@ std::string json_escape(const std::string& s) {
     return out;
 }
 
-void write_latency_json(std::ofstream& jfs, const char* indent, const LatencySummary& s) {
+void write_latency_json(std::ofstream& jfs, const char* indent, const LatencySummary& s, bool measured) {
+    jfs << indent << "\"measured\": " << (measured ? "true" : "false") << ",\n";
+    if (!measured) {
+        jfs << indent << "\"n_ticks\": 0\n";
+        return;
+    }
     jfs << indent << "\"n_ticks\": " << s.n_ticks << ",\n";
     jfs << indent << "\"host_wall_p50_ms\": " << s.host_p50_ms << ",\n";
     jfs << indent << "\"host_wall_p95_ms\": " << s.host_p95_ms << ",\n";
@@ -457,7 +485,19 @@ int main(int argc, char** argv) {
     cfg.faults.impedance_scale  = impedance_scale;
     cfg.faults.asic_power_scale = asic_power_scale;
 
-    wi_engine_handle_t* engine = wi_create(&cfg);
+    // Optional clinically faithful 120 ms (240-tick) passive resting baseline listen at boot
+    // (mirrors NEUmap < 1 s resting-state calibration before enabling closed-loop stimulation).
+    const int32_t passive_boot_ticks = (warmup > 0) ? std::min<int32_t>(warmup, 240) : 0;
+    wi_engine_config_t init_cfg = cfg;
+    if (passive_boot_ticks > 0) {
+        init_cfg.mode                    = writein::WI_MODE_OPEN_LOOP;
+        init_cfg.faults.exc_gain_scale   = 1.0f;
+        init_cfg.faults.gaba_scale       = 1.0f;
+        init_cfg.faults.impedance_scale  = 1.0f;
+        init_cfg.faults.asic_power_scale = 1.0f;
+    }
+
+    wi_engine_handle_t* engine = wi_create(&init_cfg);
     if (!engine) {
         std::fprintf(stderr, "ERROR: wi_create failed (check CUDA GPU availability)\n");
         return 1;
@@ -474,19 +514,35 @@ int main(int argc, char** argv) {
             target_modes[my * writein::WI_MODE_W + mx] = active ? 28.0f : 8.0f;
         }
     }
-    wi_set_target_pattern(engine, target_modes);
 
-    // Warmup: run at least `warmup` ticks and `warmup_min_ms` wall-clock ms to stabilize GPU clocks.
+    // Warmup: run passive resting boot (if warmup > 0), remaining warmup ticks, and warmup_min_ms.
     int32_t actual_warmup_ticks = 0;
     const auto wu_t0 = std::chrono::steady_clock::now();
-    if (warmup > 0) {
-        int32_t wrc = wi_run_ticks(engine, warmup, nullptr);
+    if (passive_boot_ticks > 0) {
+        float zero_modes[writein::WI_N_MODES]{};
+        wi_set_open_loop_gain(engine, 0.0f);
+        wi_set_target_pattern(engine, zero_modes);
+        int32_t prc = wi_run_ticks(engine, passive_boot_ticks, nullptr);
+        if (prc != 0) {
+            std::fprintf(stderr, "ERROR: passive boot wi_run_ticks failed (rc=%d)\n", prc);
+            wi_destroy(engine);
+            return 1;
+        }
+        actual_warmup_ticks += passive_boot_ticks;
+        wi_update_faults(engine, &cfg.faults);
+        wi_set_control_mode(engine, static_cast<int32_t>(mode));
+        wi_set_open_loop_gain(engine, 10.0f);
+    }
+    wi_set_target_pattern(engine, target_modes);
+    const int32_t active_warmup = warmup - passive_boot_ticks;
+    if (active_warmup > 0) {
+        int32_t wrc = wi_run_ticks(engine, active_warmup, nullptr);
         if (wrc != 0) {
             std::fprintf(stderr, "ERROR: warmup wi_run_ticks failed (rc=%d)\n", wrc);
             wi_destroy(engine);
             return 1;
         }
-        actual_warmup_ticks += warmup;
+        actual_warmup_ticks += active_warmup;
     }
     while (warmup_min_ms > 0) {
         auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -520,8 +576,11 @@ int main(int argc, char** argv) {
     const SlotLatencyBreakdown main_sl  = summarize_slot_latencies(tel, tdm);
 
     // Paired In-VRAM SIL vs PCIe Host-DMA SIL (20,480 B H2D + 512 B D2H) timing comparison
-    LatencySummary in_vram_lat = main_lat;
-    LatencySummary real_io_lat = main_lat;
+    // Never silently alias unmeasured I/O modes!
+    bool in_vram_measured = !enable_host_io;
+    bool real_io_measured = enable_host_io;
+    LatencySummary in_vram_lat = in_vram_measured ? main_lat : LatencySummary{};
+    LatencySummary real_io_lat = real_io_measured ? main_lat : LatencySummary{};
     if (run_portability) {
         const int32_t paired_ticks = std::min(ticks, 2000);
         wi_set_enable_host_io_sim(engine, enable_host_io ? 0 : 1);
@@ -531,8 +590,10 @@ int main(int argc, char** argv) {
             LatencySummary paired_lat = summarize_latencies(paired_tel, cfg.safety.watchdog_deadline_ms);
             if (enable_host_io) {
                 in_vram_lat = paired_lat;
+                in_vram_measured = true;
             } else {
                 real_io_lat = paired_lat;
+                real_io_measured = true;
             }
         }
         wi_set_enable_host_io_sim(engine, enable_host_io ? 1 : 0);
@@ -581,11 +642,40 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Always query live GPU metadata, effective sync mode, and rollback snapshot SRAM even when --no-portability
+    char live_gpu_name[128]{};
+    int32_t live_sm_major = 0;
+    int32_t live_sm_minor = 0;
+    int32_t live_sync_mode = sync_req;
+    int32_t live_n_neurons = writein::WI_N_NEURONS;
+    uint32_t rollback_sram_bytes = 0u;
+    wi_internal_get_device_info(
+        live_gpu_name, static_cast<int32_t>(sizeof(live_gpu_name)),
+        &live_sm_major, &live_sm_minor, &live_sync_mode, &live_n_neurons, &rollback_sram_bytes
+    );
+
     wi_portability_profile_t prof{};
     bool has_prof = false;
     if (run_portability) {
         has_prof = (wi_measure_portability_profile(engine, 1000, &prof) == 0);
     }
+
+    // Measured GPU worst-case 120 FISTA + 72 polish sweep WCET benchmarks (cold start, zero warm-start):
+    //   - clipped  (qp_mode=0): genuine mixed box-bound-crossing collinear 17x128 QP (gen==1224/1224)
+    //   - interior (qp_mode=1): all-interior collinear 17x128 QP (active-set fast path)
+    constexpr int32_t kWcetRuns = 30;
+    double wcet_clip_p50 = 0.0, wcet_clip_p99 = 0.0, wcet_clip_max = 0.0;
+    int32_t wcet_clip_iters = 0, wcet_clip_fb = 0, wcet_clip_int = 0, wcet_clip_gen = 0;
+    const bool has_wcet_clip = (wi_internal_bench_stage3_wcet_120_72(
+        kWcetRuns, 0, &wcet_clip_p50, &wcet_clip_p99, &wcet_clip_max,
+        &wcet_clip_iters, &wcet_clip_fb, &wcet_clip_int, &wcet_clip_gen
+    ) == 0);
+    double wcet_int_p50 = 0.0, wcet_int_p99 = 0.0, wcet_int_max = 0.0;
+    int32_t wcet_int_iters = 0, wcet_int_fb = 0, wcet_int_int = 0, wcet_int_gen = 0;
+    const bool has_wcet_int = (wi_internal_bench_stage3_wcet_120_72(
+        kWcetRuns, 1, &wcet_int_p50, &wcet_int_p99, &wcet_int_max,
+        &wcet_int_iters, &wcet_int_fb, &wcet_int_int, &wcet_int_gen
+    ) == 0);
 
     int64_t seizure_ticks       = 0;
     int64_t focal_seizure_ticks = 0;
@@ -702,14 +792,19 @@ int main(int argc, char** argv) {
     const double per_zap_fb_pct    = (zap_ticks > 0) ? (100.0 * static_cast<double>(qp_shrink_fallbacks) / static_cast<double>(zap_ticks)) : 0.0;
     const uint32_t total_work_sram = prof.stage1_working_sram_bytes + prof.stage2_working_sram_bytes + prof.stage3_working_sram_bytes;
     const uint32_t total_comb_sram = prof.total_controller_sram_bytes + total_work_sram;
+    const uint32_t total_ctrl_with_rb_sram = has_prof ? (prof.total_controller_sram_bytes + rollback_sram_bytes) : 0u;
 
     std::printf("===========================================================================\n");
     std::printf(" writein-modem Real-Time Closed-Loop SIL Benchmark & Hardware Audit\n");
     std::printf("===========================================================================\n");
-    if (has_prof) {
-        std::printf(" GPU: %s (sm_%d%d) | Neurons: %d | Sync: %s\n",
-                    prof.gpu_name, prof.sm_major, prof.sm_minor, prof.n_neurons, sync_mode_name(prof.sync_mode_used));
-    }
+    std::printf(" GPU: %s (sm_%d%d) | Neurons: %d | Sync: %s | Rollback Snap: %u B | Passive Boot: %d ticks\n",
+                has_prof ? prof.gpu_name : live_gpu_name,
+                has_prof ? prof.sm_major : live_sm_major,
+                has_prof ? prof.sm_minor : live_sm_minor,
+                has_prof ? prof.n_neurons : live_n_neurons,
+                sync_mode_name(has_prof ? prof.sync_mode_used : live_sync_mode),
+                rollback_sram_bytes,
+                passive_boot_ticks);
     std::printf(" Mode: %-17s | TDM: %d ticks (%.0f Hz) | Coating: %s | Main I/O: %s\n",
                 mode_name(mode), tdm, 2000.0 / static_cast<double>(tdm),
                 (coating == writein::WI_COATING_PEDOT_PSS ? "PEDOT:PSS" : "SIROF/IrOx"),
@@ -765,6 +860,16 @@ int main(int argc, char** argv) {
         std::printf(" Linux VM Forensics    : CPU %%steal = %.3f%% | involuntary ctx switches = %lld\n",
                     vm_steal_pct, static_cast<long long>(vm_nivcsw_delta));
     }
+    if (has_wcet_clip) {
+        std::printf("   Stage 3 GPU WCET clipped  (120+72, cold, n=%d): p50=%.4f p99=%.4f max=%.4f ms vs 2.0000 ms (iters=%d, fb=%d, int=%d, gen=%d)\n",
+                    kWcetRuns, wcet_clip_p50, wcet_clip_p99, wcet_clip_max,
+                    wcet_clip_iters, wcet_clip_fb, wcet_clip_int, wcet_clip_gen);
+    }
+    if (has_wcet_int) {
+        std::printf("   Stage 3 GPU WCET interior (120+72, cold, n=%d): p50=%.4f p99=%.4f max=%.4f ms vs 2.0000 ms (iters=%d, fb=%d, int=%d, gen=%d)\n",
+                    kWcetRuns, wcet_int_p50, wcet_int_p99, wcet_int_max,
+                    wcet_int_iters, wcet_int_fb, wcet_int_int, wcet_int_gen);
+    }
     if (has_prof) {
         std::printf("---------------------------------------------------------------------------\n");
         std::printf(" Hardware Portability & Embedded Sizing Profile:\n");
@@ -784,10 +889,13 @@ int main(int argc, char** argv) {
                     static_cast<double>(prof.stage3_working_sram_bytes) / 1024.0);
         std::printf("   Controller Fused Graph / TDM Super-Graph (w/ Zap)  : %.4f ms / %.4f ms/tick\n",
                     prof.controller_graph_gpu_ms, prof.device_loop_per_tick_ms);
-        std::printf("   Total Controller SRAM (0 Hot-Loop Heap Allocs)     : %.1f KB persist + %.1f KB work = %.1f KB FP32\n",
+        std::printf("   Total Controller SRAM (0 Hot-Loop Heap Allocs)     : %.1f KB persist + %u B rollback + %.1f KB work = %.1f KB\n",
                     static_cast<double>(prof.total_controller_sram_bytes) / 1024.0,
+                    rollback_sram_bytes,
                     static_cast<double>(total_work_sram) / 1024.0,
-                    static_cast<double>(total_comb_sram) / 1024.0);
+                    static_cast<double>(total_comb_sram + rollback_sram_bytes) / 1024.0);
+        std::printf("   Controller Persist + Rollback Snapshot SRAM        : %u B (%u + %u B)\n",
+                    total_ctrl_with_rb_sram, prof.total_controller_sram_bytes, rollback_sram_bytes);
         std::printf("   Stage 3 Host 1-Core CPU (7a: 17-Constr QP ONLY)    : p50=%.1f us | p99.9=%.1f us | max=%.1f us\n",
                     prof.stage3_cpu_single_core_p50_us, prof.stage3_cpu_single_core_p999_us,
                     prof.stage3_cpu_single_core_max_us);
@@ -832,10 +940,10 @@ int main(int argc, char** argv) {
         } else {
             jfs << std::fixed << std::setprecision(6);
             jfs << "{\n";
-            jfs << "  \"gpu_name\": \"" << json_escape(has_prof ? prof.gpu_name : "unknown") << "\",\n";
-            jfs << "  \"sm\": \"" << (has_prof ? prof.sm_major : 0) << (has_prof ? prof.sm_minor : 0) << "\",\n";
-            jfs << "  \"n_neurons\": " << (has_prof ? prof.n_neurons : writein::WI_N_NEURONS) << ",\n";
-            jfs << "  \"sync_mode\": \"" << sync_mode_name(has_prof ? prof.sync_mode_used : sync_req) << "\",\n";
+            jfs << "  \"gpu_name\": \"" << json_escape(has_prof ? prof.gpu_name : live_gpu_name) << "\",\n";
+            jfs << "  \"sm\": \"" << (has_prof ? prof.sm_major : live_sm_major) << (has_prof ? prof.sm_minor : live_sm_minor) << "\",\n";
+            jfs << "  \"n_neurons\": " << (has_prof ? prof.n_neurons : live_n_neurons) << ",\n";
+            jfs << "  \"sync_mode\": \"" << sync_mode_name(has_prof ? prof.sync_mode_used : live_sync_mode) << "\",\n";
             jfs << "  \"mode\": \"" << mode_name(mode) << "\",\n";
             jfs << "  \"host_io_enabled\": " << (enable_host_io ? "true" : "false") << ",\n";
             jfs << "  \"latency_definition\": \"Compute+DMA + Assumed 0.85ms Front-End Const (Excludes RF/ADC/EMA)\",\n";
@@ -843,6 +951,7 @@ int main(int argc, char** argv) {
             jfs << "  \"io_mode_label\": \"" << (enable_host_io ? "PCIe Host-DMA SIL" : "In-VRAM SIL") << "\",\n";
             jfs << "  \"n_ticks\": " << ticks << ",\n";
             jfs << "  \"warmup_ticks\": " << actual_warmup_ticks << ",\n";
+            jfs << "  \"passive_boot_listen_ticks\": " << passive_boot_ticks << ",\n";
             jfs << "  \"host_wall_p50_ms\": " << main_lat.host_p50_ms << ",\n";
             jfs << "  \"host_wall_p95_ms\": " << main_lat.host_p95_ms << ",\n";
             jfs << "  \"host_wall_p99_ms\": " << main_lat.host_p99_ms << ",\n";
@@ -861,14 +970,41 @@ int main(int argc, char** argv) {
             jfs << "  \"hard_misses_200\": " << main_lat.hard_misses_200 << ",\n";
             write_slot_breakdown_json(jfs, "  ", main_sl);
             jfs << "  \"in_vram_sil\": {\n";
-            write_latency_json(jfs, "    ", in_vram_lat);
+            write_latency_json(jfs, "    ", in_vram_lat, in_vram_measured);
             jfs << "  },\n";
             jfs << "  \"pcie_host_dma_sil\": {\n";
-            write_latency_json(jfs, "    ", real_io_lat);
+            write_latency_json(jfs, "    ", real_io_lat, real_io_measured);
             jfs << "  },\n";
             jfs << "  \"real_host_io\": {\n";
-            write_latency_json(jfs, "    ", real_io_lat);
+            write_latency_json(jfs, "    ", real_io_lat, real_io_measured);
             jfs << "  },\n";
+            auto write_wcet_obj = [&](const char* key, bool measured, double p50, double p99, double mx,
+                                      int32_t iters, int32_t fb, int32_t ic, int32_t gc) {
+                jfs << "  \"" << key << "\": {\n";
+                jfs << "    \"measured\": " << (measured ? "true" : "false") << ",\n";
+                jfs << "    \"n_runs\": " << (measured ? kWcetRuns : 0) << ",\n";
+                jfs << "    \"iters_used\": " << iters << ",\n";
+                jfs << "    \"fb_count\": " << fb << ",\n";
+                jfs << "    \"int_count\": " << ic << ",\n";
+                jfs << "    \"gen_count\": " << gc << ",\n";
+                jfs << "    \"p50_ms\": " << p50 << ",\n";
+                jfs << "    \"p99_ms\": " << p99 << ",\n";
+                jfs << "    \"max_ms\": " << mx << ",\n";
+                jfs << "    \"deadline_ms\": 2.000000\n";
+                jfs << "  },\n";
+            };
+            write_wcet_obj("stage3_gpu_wcet_120_72_ms", has_wcet_clip, wcet_clip_p50, wcet_clip_p99, wcet_clip_max,
+                           wcet_clip_iters, wcet_clip_fb, wcet_clip_int, wcet_clip_gen);
+            write_wcet_obj("stage3_gpu_wcet_clipped_120_72_ms", has_wcet_clip, wcet_clip_p50, wcet_clip_p99, wcet_clip_max,
+                           wcet_clip_iters, wcet_clip_fb, wcet_clip_int, wcet_clip_gen);
+            write_wcet_obj("stage3_gpu_wcet_interior_120_72_ms", has_wcet_int, wcet_int_p50, wcet_int_p99, wcet_int_max,
+                           wcet_int_iters, wcet_int_fb, wcet_int_int, wcet_int_gen);
+            jfs << "  \"rollback_snapshot_sram_bytes\": " << rollback_sram_bytes << ",\n";
+            if (has_prof) {
+                jfs << "  \"total_controller_with_rollback_sram_bytes\": " << total_ctrl_with_rb_sram << ",\n";
+            } else {
+                jfs << "  \"total_controller_with_rollback_sram_bytes\": null,\n";
+            }
             jfs << "  \"paced_rt_sil\": {\n";
             if (has_paced_rt) {
                 jfs << "    \"enabled\": true,\n";
@@ -876,7 +1012,7 @@ int main(int argc, char** argv) {
                 jfs << "    \"actual_mean_period_ms\": " << paced_mean_period_ms << ",\n";
                 jfs << "    \"schedule_overruns\": " << paced_overruns << ",\n";
                 write_slot_breakdown_json(jfs, "    ", paced_sl);
-                write_latency_json(jfs, "    ", paced_lat);
+                write_latency_json(jfs, "    ", paced_lat, true);
             } else {
                 jfs << "    \"enabled\": false\n";
             }
@@ -921,6 +1057,12 @@ int main(int argc, char** argv) {
             jfs << "    \"stage2_sram_bytes\": " << prof.stage2_sram_bytes << ",\n";
             jfs << "    \"stage3_sram_bytes\": " << prof.stage3_sram_bytes << ",\n";
             jfs << "    \"total_controller_sram_bytes\": " << prof.total_controller_sram_bytes << ",\n";
+            jfs << "    \"rollback_snapshot_sram_bytes\": " << rollback_sram_bytes << ",\n";
+            if (has_prof) {
+                jfs << "    \"total_controller_with_rollback_sram_bytes\": " << total_ctrl_with_rb_sram << ",\n";
+            } else {
+                jfs << "    \"total_controller_with_rollback_sram_bytes\": null,\n";
+            }
             jfs << "    \"stage1_working_sram_bytes\": " << prof.stage1_working_sram_bytes << ",\n";
             jfs << "    \"stage2_working_sram_bytes\": " << prof.stage2_working_sram_bytes << ",\n";
             jfs << "    \"stage3_working_sram_bytes\": " << prof.stage3_working_sram_bytes << ",\n";

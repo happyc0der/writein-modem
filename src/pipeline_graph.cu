@@ -8,6 +8,7 @@
 //   and single-CPU-core 17-constraint QP + full 5-layer portability profiler.
 
 #include "writein/pipeline_graph.cuh"
+#include "writein/k_est_ieee.cuh"
 
 #include <cuda_runtime.h>
 #include <algorithm>
@@ -51,14 +52,16 @@ struct EngineAuxState {
     cudaGraphExec_t recover_tail_exec{nullptr};
 
     // Lightweight device snapshot of Stage 3 persistent state captured right before Zap execution
-    // (128 vpol + 128 dc + 16 temp + 16 k_est + 17 dual + 128 last_u = 1,732 bytes) so a late deadline-blown
-    // software deadline gate rolls Stage 3 cleanly back to passive 1-tick decay (u = 0).
+    // (128 vpol + 128 dc + 16 temp + 16 k_est + 17 dual + 128 last_u + 1 sigma_prev + 16 zone_rearm = 1,800 bytes)
+    // so a late deadline-blown software deadline gate rolls Stage 3 cleanly back to passive 1-tick decay (u = 0).
     float* d_s3_snap_vpol{nullptr};
     float* d_s3_snap_dc{nullptr};
     float* d_s3_snap_temp{nullptr};
     float* d_s3_snap_k_est{nullptr};
     float* d_s3_snap_dual{nullptr};
     float* d_s3_snap_last_u{nullptr};
+    float* d_s3_snap_sigma_prev{nullptr};
+    float* d_s3_snap_zone_rearm{nullptr};
 
     wi_control_mode_t captured_mode{WI_MODE_SHIELDED_CBF};
     int32_t           captured_tdm_period{WI_TDM_PERIOD_TICKS};
@@ -91,6 +94,15 @@ __device__ __forceinline__ float pg_warp_reduce_sum(float v) {
     return v;
 }
 
+__device__ __forceinline__ uint32_t pg_warp_reduce_or(uint32_t v) {
+    v |= __shfl_down_sync(0xffffffffu, v, 16);
+    v |= __shfl_down_sync(0xffffffffu, v, 8);
+    v |= __shfl_down_sync(0xffffffffu, v, 4);
+    v |= __shfl_down_sync(0xffffffffu, v, 2);
+    v |= __shfl_down_sync(0xffffffffu, v, 1);
+    return v;
+}
+
 __global__ void __launch_bounds__(256, 1) k_s3_snapshot_pre_zap(
     const float* __restrict__ d_vpol_est,
     const float* __restrict__ d_dc_est_nC,
@@ -98,12 +110,16 @@ __global__ void __launch_bounds__(256, 1) k_s3_snapshot_pre_zap(
     const float* __restrict__ d_k_est,
     const float* __restrict__ d_qp_dual_warm,
     const float* __restrict__ d_last_u_applied,
+    const float* __restrict__ d_sigma_prev,
+    const float* __restrict__ d_zone_rearm,
     float* __restrict__ d_snap_vpol,
     float* __restrict__ d_snap_dc,
     float* __restrict__ d_snap_temp,
     float* __restrict__ d_snap_k_est,
     float* __restrict__ d_snap_dual,
-    float* __restrict__ d_snap_last_u
+    float* __restrict__ d_snap_last_u,
+    float* __restrict__ d_snap_sigma_prev,
+    float* __restrict__ d_snap_zone_rearm
 ) {
     const int tid = threadIdx.x;
     if (tid < WI_N_STIM_ACTIVE) {
@@ -112,11 +128,15 @@ __global__ void __launch_bounds__(256, 1) k_s3_snapshot_pre_zap(
         d_snap_last_u[tid] = (d_last_u_applied != nullptr) ? d_last_u_applied[tid] : 0.0f;
     }
     if (tid < WI_N_HEAT_ZONES) {
-        d_snap_temp[tid]  = d_temp_est_C[tid];
-        d_snap_k_est[tid] = d_k_est[tid];
+        d_snap_temp[tid]       = d_temp_est_C[tid];
+        d_snap_k_est[tid]      = d_k_est[tid];
+        d_snap_zone_rearm[tid] = (d_zone_rearm != nullptr) ? d_zone_rearm[tid] : 1.0f;
     }
     if (tid < WI_CBF_MAX_CONSTR) {
         d_snap_dual[tid] = d_qp_dual_warm[tid];
+    }
+    if (tid == 0) {
+        d_snap_sigma_prev[0] = (d_sigma_prev != nullptr) ? d_sigma_prev[0] : 0.0f;
     }
 }
 
@@ -127,6 +147,8 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
     const float* __restrict__ d_snap_k_est,
     const float* __restrict__ d_snap_dual,
     const float* __restrict__ d_snap_last_u,
+    const float* __restrict__ d_snap_sigma_prev,
+    const float* __restrict__ d_snap_zone_rearm,
     const float* __restrict__ d_u_nom,
     const float* __restrict__ d_demixed_modes,
     const float* __restrict__ d_hw_sense_temp_C,
@@ -134,6 +156,8 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
     float* __restrict__ d_dc_est_nC,
     float* __restrict__ d_temp_est_C,
     float* __restrict__ d_k_est,
+    float* __restrict__ d_sigma_prev,
+    float* __restrict__ d_zone_rearm,
     float* __restrict__ d_qp_dual_warm,
     float* __restrict__ d_u_safe,
     float* __restrict__ d_last_u_applied,
@@ -142,15 +166,14 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
     float r_ceil_cfg
 ) {
     // Matches stage3_cbf.cu Case 0 passive 1-tick decay constants (u = 0)
-    constexpr float kShortDecayTick    = 0.84648172f; // exp(-0.5 / 3.0 ms)
-    constexpr float kDcDecayTick       = 0.99950012f; // exp(-0.0005 / 1.0 s)
-    constexpr float kDcLeakTauSec      = 1.0f;
-    constexpr float kDtSec             = 0.0005f;
+    constexpr float kShortDecayTick       = 0.84648172f; // exp(-0.5 / 3.0 ms)
+    constexpr float kDcDecayTick          = 0.99950012f; // exp(-0.0005 / 1.0 s)
+    constexpr float kDcLeakTauSec         = 1.0f;
+    constexpr float kDtSec                = 0.0005f;
     constexpr float kBioheatTauPerfS      = 2.0f;
     constexpr float kBioheatDiffPerS      = 0.08f;
     constexpr float kBioheatGammaKPerJ    = 485.0f;
     constexpr float kAsicPowerPerZoneW    = 0.000090f;
-    constexpr float kThermistorMarginC    = 0.03f;
     constexpr float kNoTempSensorSentinel = -1.0e9f;
 
     __shared__ float s_temp[WI_N_HEAT_ZONES];
@@ -159,28 +182,67 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
     __shared__ float s_warp_max_dc[8];
     __shared__ float s_warp_max_temp[8];
     __shared__ float s_warp_diff_sq[8];
+    __shared__ uint32_t s_warp_nf[8];
 
     const int tid  = threadIdx.x;
     const int lane = tid & 31;
     const int warp = tid >> 5;
+    uint32_t local_nf = 0u;
 
     if (tid < WI_N_HEAT_ZONES) {
         const float t_est_raw = d_snap_temp[tid];
-        float t_val = ((__float_as_uint(t_est_raw) & 0x7F800000u) != 0x7F800000u)
-                          ? fmaxf(0.0f, t_est_raw) : 0.0f;
+        float t_val = 0.0f;
+        if (!detail_ieee::is_finite_f32_ieee(t_est_raw)) {
+            local_nf = 1u;
+            t_val = 1.0f;
+        } else {
+            t_val = fmaxf(0.0f, t_est_raw);
+        }
         float t_sense = kNoTempSensorSentinel;
         if (d_hw_sense_temp_C != nullptr) {
             const float ts_raw = d_hw_sense_temp_C[tid];
-            if ((__float_as_uint(ts_raw) & 0x7F800000u) != 0x7F800000u) {
+            if (!detail_ieee::is_finite_f32_ieee(ts_raw)) {
+                local_nf = 1u;
+            } else {
                 t_sense = ts_raw;
-                t_val = fmaxf(t_val, ts_raw + kThermistorMarginC);
             }
         }
         s_temp[tid]       = t_val;
         s_temp_sense[tid] = t_sense;
+
+        if (d_zone_rearm != nullptr) {
+            const float zr_raw = (d_snap_zone_rearm != nullptr) ? d_snap_zone_rearm[tid] : 1.0f;
+            if (!detail_ieee::is_finite_f32_ieee(zr_raw)) {
+                local_nf = 1u;
+                d_zone_rearm[tid] = 0.0f;
+            } else {
+                d_zone_rearm[tid] = fminf(fmaxf(zr_raw, 0.0f), 1.0f);
+            }
+        }
+    }
+    if (tid == 0 && d_sigma_prev != nullptr) {
+        const float sp_raw = (d_snap_sigma_prev != nullptr) ? d_snap_sigma_prev[0] : 0.0f;
+        if (!detail_ieee::is_finite_f32_ieee(sp_raw)) {
+            local_nf = 1u;
+            d_sigma_prev[0] = 0.0f;
+        } else {
+            const float sp_next = detail_ieee::step_sigma_prev_passive_ieee(sp_raw);
+            if (!detail_ieee::is_finite_f32_ieee(sp_next)) {
+                local_nf = 1u;
+                d_sigma_prev[0] = 0.0f;
+            } else {
+                d_sigma_prev[0] = sp_next;
+            }
+        }
     }
     if (tid < WI_CBF_MAX_CONSTR) {
-        d_qp_dual_warm[tid] = d_snap_dual[tid];
+        const float dw = d_snap_dual[tid];
+        if (!detail_ieee::is_finite_f32_ieee(dw)) {
+            local_nf = 1u;
+            d_qp_dual_warm[tid] = 0.0f;
+        } else {
+            d_qp_dual_warm[tid] = dw;
+        }
     }
     __syncthreads();
 
@@ -190,17 +252,37 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
     if (tid < WI_N_STIM_ACTIVE) {
         d_u_safe[tid] = 0.0f;
         if (d_last_u_applied != nullptr) {
-            d_last_u_applied[tid] = d_snap_last_u[tid];
+            const float lu = d_snap_last_u[tid];
+            if (!detail_ieee::is_finite_f32_ieee(lu)) {
+                local_nf = 1u;
+                d_last_u_applied[tid] = 0.0f;
+            } else {
+                d_last_u_applied[tid] = lu;
+            }
         }
-        const float vpol_next = d_snap_vpol[tid] * kShortDecayTick;
-        const float dc_next   = d_snap_dc[tid]   * kDcDecayTick;
+        const float vp_raw = d_snap_vpol[tid];
+        const float dc_raw = d_snap_dc[tid];
+        float vpol_next = 0.0f;
+        float dc_next   = 0.0f;
+        if (!detail_ieee::is_finite_f32_ieee(vp_raw)) {
+            local_nf = 1u;
+        } else {
+            vpol_next = vp_raw * kShortDecayTick;
+        }
+        if (!detail_ieee::is_finite_f32_ieee(dc_raw)) {
+            local_nf = 1u;
+        } else {
+            dc_next = dc_raw * kDcDecayTick;
+        }
         d_vpol_est[tid]  = vpol_next;
         d_dc_est_nC[tid] = dc_next;
         my_vpol = fabsf(e_ocp + vpol_next);
         my_dc   = __fdiv_rn(fabsf(dc_next), kDcLeakTauSec);
         if (d_u_nom != nullptr) {
             const float u = d_u_nom[tid];
-            if ((__float_as_uint(u) & 0x7F800000u) != 0x7F800000u && u > 0.0f) {
+            if (!detail_ieee::is_finite_f32_ieee(u)) {
+                local_nf = 1u;
+            } else if (u > 0.0f) {
                 my_diff = u * u;
             }
         }
@@ -218,49 +300,63 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
         lap += (zy < 3) ? (s_temp[tid + 4] - t_c) : 0.0f;
         const float dt_val = (-__fdiv_rn(t_c, kBioheatTauPerfS) + kBioheatDiffPerS * lap
                               + kBioheatGammaKPerJ * kAsicPowerPerZoneW) * kDtSec;
-        float t_next = fmaxf(0.0f, t_c + dt_val);
+        const float t_pred = fmaxf(0.0f, t_c + dt_val);
+        float t_next = t_pred;
         if (s_temp_sense[tid] > kNoTempSensorSentinel * 0.5f) {
-            t_next = fmaxf(t_next, s_temp_sense[tid] + kThermistorMarginC);
+            const float t_f = detail_ieee::fuse_thermistor_ewma_ieee(t_pred, s_temp_sense[tid]);
+            if (!detail_ieee::is_finite_f32_ieee(t_f)) {
+                local_nf = 1u;
+                t_next = 1.0f;
+            } else {
+                t_next = t_f;
+            }
         }
         d_temp_est_C[tid] = t_next;
         my_temp = t_next;
 
-        // Exact IEEE-754 passive d_k_est rollback + 1-tick step matching Stage 3 Case 0
+        // Shared strict IEEE-754 passive d_k_est rollback + 1-tick step matching Stage 3 Case 0
         const float k_raw = d_snap_k_est[tid];
-        const float k_prev = ((__float_as_uint(k_raw) & 0x7F800000u) != 0x7F800000u)
-            ? fminf(fmaxf(k_raw, 0.0f), 2.5f) : 2.5f;
+        float k_prev = 2.5f;
+        if (!detail_ieee::is_finite_f32_ieee(k_raw)) {
+            local_nf = 1u;
+        } else {
+            k_prev = fminf(fmaxf(k_raw, 0.0f), 2.5f);
+        }
         const int m0 = (zy * 2) * 8 + (zx * 2);
         auto load_m = [&](int m) -> float {
             if (d_demixed_modes == nullptr) return 0.0f;
             const float mv = d_demixed_modes[m];
-            return ((__float_as_uint(mv) & 0x7F800000u) != 0x7F800000u) ? mv : 100.0f;
+            if (!detail_ieee::is_finite_f32_ieee(mv)) {
+                local_nf = 1u;
+                return mv;
+            }
+            return mv;
         };
         const float r0 = load_m(m0);
         const float r1 = load_m(m0 + 1);
         const float r2 = load_m(m0 + 8);
         const float r3 = load_m(m0 + 9);
-        const float r_mean_z = 0.25f * (r0 + r1 + r2 + r3);
-        const float r_max_z  = fmaxf(fmaxf(r0, r1), fmaxf(r2, r3));
-        const float r_z_eff  = 0.50f * r_mean_z + 0.50f * r_max_z;
-        const float r_k0     = fmaxf(r_ceil_cfg + 6.0f, 1.0f);
-        const float r_norm   = __fdiv_rn(r_z_eff, r_k0);
-        const float r2_v     = r_norm * r_norm;
-        const float r4_v     = r2_v * r2_v;
-        const float j_in     = __fdiv_rn(4.5f * r4_v, 1.0f + r4_v);
-        const float j_out    = __fdiv_rn(2.6f * k_prev, 0.25f + k_prev) + __fdiv_rn(k_prev, 1.50f);
-        const float k_next   = fminf(fmaxf(k_prev + kDtSec * (j_in - j_out), 0.0f), 2.5f);
-        d_k_est[tid] = ((__float_as_uint(k_next) & 0x7F800000u) != 0x7F800000u) ? k_next : 2.5f;
+        const float k_next = detail_ieee::step_k_est_ieee(k_prev, r0, r1, r2, r3, r_ceil_cfg);
+        if (!detail_ieee::is_finite_f32_ieee(k_next)) {
+            local_nf = 1u;
+            d_k_est[tid] = 2.5f;
+            if (d_zone_rearm != nullptr) d_zone_rearm[tid] = 0.0f;
+        } else {
+            d_k_est[tid] = k_next;
+        }
     }
 
     const float w_vpol = pg_warp_reduce_max(my_vpol);
     const float w_dc   = pg_warp_reduce_max(my_dc);
     const float w_temp = pg_warp_reduce_max(my_temp);
     const float w_diff = pg_warp_reduce_sum(my_diff);
+    const uint32_t w_nf = pg_warp_reduce_or(local_nf);
     if (lane == 0) {
         s_warp_max_vpol[warp] = w_vpol;
         s_warp_max_dc[warp]   = w_dc;
         s_warp_max_temp[warp] = w_temp;
         s_warp_diff_sq[warp]  = w_diff;
+        s_warp_nf[warp]       = w_nf;
     }
     __syncthreads();
 
@@ -269,12 +365,15 @@ __global__ void __launch_bounds__(256, 1) k_s3_rollback_watchdog_passive(
         float bd = (lane < 8) ? s_warp_max_dc[lane]   : 0.0f;
         float bt = (lane < 8) ? s_warp_max_temp[lane] : 0.0f;
         float bs = (lane < 8) ? s_warp_diff_sq[lane]  : 0.0f;
+        uint32_t bn = (lane < 8) ? s_warp_nf[lane]    : 0u;
         bv = pg_warp_reduce_max(bv);
         bd = pg_warp_reduce_max(bd);
         bt = pg_warp_reduce_max(bt);
         bs = pg_warp_reduce_sum(bs);
+        bn = pg_warp_reduce_or(bn);
         if (lane == 0 && d_tel != nullptr) {
-            d_tel->safety_flags          = static_cast<uint32_t>(WI_SAFE_DEADMAN_WATCHDOG);
+            d_tel->safety_flags = static_cast<uint32_t>(WI_SAFE_DEADMAN_WATCHDOG)
+                                | ((bn != 0u) ? static_cast<uint32_t>(WI_SAFE_NONFINITE_FAULT) : 0u);
             d_tel->max_charge_nC         = 0.0f;
             d_tel->max_abs_vpol_V        = bv;
             d_tel->max_abs_vrail_V       = bv;
@@ -531,8 +630,8 @@ void enqueue_controller_pipeline(
         eng.cfg.tdm_period_ticks
     );
 
-    // Snapshot Stage 3 persistent state (1,732 B) right before a Zap execution so a late
-    // deadline-blown software deadline gate can roll back vpol/dc/temp/k_est/dual_warm/last_u cleanly.
+    // Snapshot Stage 3 persistent state (1,800 B) right before a Zap execution so a late
+    // deadline-blown software deadline gate can roll back cleanly.
     if (f.s3_is_zap != 0 && watchdog_zero == 0 && aux.d_s3_snap_vpol != nullptr) {
         k_s3_snapshot_pre_zap<<<1, 256, 0, eng.stream>>>(
             eng.stage3.d_vpol_est,
@@ -541,12 +640,16 @@ void enqueue_controller_pipeline(
             eng.stage3.d_k_est,
             eng.stage3.d_qp_dual_warm,
             eng.stage3.d_last_u_applied,
+            eng.stage3.d_sigma_prev,
+            eng.stage3.d_zone_rearm,
             aux.d_s3_snap_vpol,
             aux.d_s3_snap_dc,
             aux.d_s3_snap_temp,
             aux.d_s3_snap_k_est,
             aux.d_s3_snap_dual,
-            aux.d_s3_snap_last_u
+            aux.d_s3_snap_last_u,
+            aux.d_s3_snap_sigma_prev,
+            aux.d_s3_snap_zone_rearm
         );
     }
 
@@ -729,7 +832,9 @@ void ClosedLoopEngine::init(const wi_engine_config_t& config) {
         if (aux.d_s3_snap_temp)   { cudaFree(aux.d_s3_snap_temp);   aux.d_s3_snap_temp   = nullptr; }
         if (aux.d_s3_snap_k_est)  { cudaFree(aux.d_s3_snap_k_est);  aux.d_s3_snap_k_est  = nullptr; }
         if (aux.d_s3_snap_dual)   { cudaFree(aux.d_s3_snap_dual);   aux.d_s3_snap_dual   = nullptr; }
-        if (aux.d_s3_snap_last_u) { cudaFree(aux.d_s3_snap_last_u); aux.d_s3_snap_last_u = nullptr; }
+        if (aux.d_s3_snap_last_u)     { cudaFree(aux.d_s3_snap_last_u);     aux.d_s3_snap_last_u     = nullptr; }
+        if (aux.d_s3_snap_sigma_prev) { cudaFree(aux.d_s3_snap_sigma_prev); aux.d_s3_snap_sigma_prev = nullptr; }
+        if (aux.d_s3_snap_zone_rearm) { cudaFree(aux.d_s3_snap_zone_rearm); aux.d_s3_snap_zone_rearm = nullptr; }
 #ifdef _WIN32
         if (aux.timer_period_held) {
             release_win_timer_resolution();
@@ -764,7 +869,9 @@ void ClosedLoopEngine::init(const wi_engine_config_t& config) {
     check_ok(cudaMalloc(&aux.d_s3_snap_temp,   WI_N_HEAT_ZONES   * sizeof(float)), "cudaMalloc d_s3_snap_temp");
     check_ok(cudaMalloc(&aux.d_s3_snap_k_est,  WI_N_HEAT_ZONES   * sizeof(float)), "cudaMalloc d_s3_snap_k_est");
     check_ok(cudaMalloc(&aux.d_s3_snap_dual,   WI_CBF_MAX_CONSTR * sizeof(float)), "cudaMalloc d_s3_snap_dual");
-    check_ok(cudaMalloc(&aux.d_s3_snap_last_u, WI_N_STIM_ACTIVE  * sizeof(float)), "cudaMalloc d_s3_snap_last_u");
+    check_ok(cudaMalloc(&aux.d_s3_snap_last_u,     WI_N_STIM_ACTIVE  * sizeof(float)), "cudaMalloc d_s3_snap_last_u");
+    check_ok(cudaMalloc(&aux.d_s3_snap_sigma_prev, sizeof(float)),                       "cudaMalloc d_s3_snap_sigma_prev");
+    check_ok(cudaMalloc(&aux.d_s3_snap_zone_rearm, WI_N_HEAT_ZONES   * sizeof(float)), "cudaMalloc d_s3_snap_zone_rearm");
 
     if (!ok) {
         cleanup_aux_on_fail();
@@ -784,7 +891,13 @@ void ClosedLoopEngine::init(const wi_engine_config_t& config) {
     check_ok(cudaMemsetAsync(aux.d_s3_snap_temp,   0, WI_N_HEAT_ZONES   * sizeof(float), stream), "memset d_s3_snap_temp");
     check_ok(cudaMemsetAsync(aux.d_s3_snap_k_est,  0, WI_N_HEAT_ZONES   * sizeof(float), stream), "memset d_s3_snap_k_est");
     check_ok(cudaMemsetAsync(aux.d_s3_snap_dual,   0, WI_CBF_MAX_CONSTR * sizeof(float), stream), "memset d_s3_snap_dual");
-    check_ok(cudaMemsetAsync(aux.d_s3_snap_last_u, 0, WI_N_STIM_ACTIVE  * sizeof(float), stream), "memset d_s3_snap_last_u");
+    check_ok(cudaMemsetAsync(aux.d_s3_snap_last_u,     0, WI_N_STIM_ACTIVE  * sizeof(float), stream), "memset d_s3_snap_last_u");
+    check_ok(cudaMemsetAsync(aux.d_s3_snap_sigma_prev, 0, sizeof(float), stream), "memset d_s3_snap_sigma_prev");
+    {
+        float h_rearm_init[WI_N_HEAT_ZONES];
+        for (int z = 0; z < WI_N_HEAT_ZONES; ++z) h_rearm_init[z] = 1.0f;
+        check_ok(cudaMemcpyAsync(aux.d_s3_snap_zone_rearm, h_rearm_init, sizeof(h_rearm_init), cudaMemcpyHostToDevice, stream), "init d_s3_snap_zone_rearm");
+    }
 
     if (!ok) {
         cleanup_aux_on_fail();
@@ -875,7 +988,9 @@ void ClosedLoopEngine::destroy() {
         if (aux.d_s3_snap_temp)   cudaFree(aux.d_s3_snap_temp);
         if (aux.d_s3_snap_k_est)  cudaFree(aux.d_s3_snap_k_est);
         if (aux.d_s3_snap_dual)   cudaFree(aux.d_s3_snap_dual);
-        if (aux.d_s3_snap_last_u) cudaFree(aux.d_s3_snap_last_u);
+        if (aux.d_s3_snap_last_u)     cudaFree(aux.d_s3_snap_last_u);
+        if (aux.d_s3_snap_sigma_prev) cudaFree(aux.d_s3_snap_sigma_prev);
+        if (aux.d_s3_snap_zone_rearm) cudaFree(aux.d_s3_snap_zone_rearm);
 #ifdef _WIN32
         if (aux.timer_period_held) release_win_timer_resolution();
 #endif
@@ -907,7 +1022,13 @@ void ClosedLoopEngine::reset(uint32_t seed) {
         if (aux_reset->d_s3_snap_temp)   cudaMemsetAsync(aux_reset->d_s3_snap_temp,   0, WI_N_HEAT_ZONES   * sizeof(float), stream);
         if (aux_reset->d_s3_snap_k_est)  cudaMemsetAsync(aux_reset->d_s3_snap_k_est,  0, WI_N_HEAT_ZONES   * sizeof(float), stream);
         if (aux_reset->d_s3_snap_dual)   cudaMemsetAsync(aux_reset->d_s3_snap_dual,   0, WI_CBF_MAX_CONSTR * sizeof(float), stream);
-        if (aux_reset->d_s3_snap_last_u) cudaMemsetAsync(aux_reset->d_s3_snap_last_u, 0, WI_N_STIM_ACTIVE  * sizeof(float), stream);
+        if (aux_reset->d_s3_snap_last_u)     cudaMemsetAsync(aux_reset->d_s3_snap_last_u,     0, WI_N_STIM_ACTIVE  * sizeof(float), stream);
+        if (aux_reset->d_s3_snap_sigma_prev) cudaMemsetAsync(aux_reset->d_s3_snap_sigma_prev, 0, sizeof(float), stream);
+        if (aux_reset->d_s3_snap_zone_rearm) {
+            float h_rearm_ones[WI_N_HEAT_ZONES];
+            for (int z = 0; z < WI_N_HEAT_ZONES; ++z) h_rearm_ones[z] = 1.0f;
+            cudaMemcpyAsync(aux_reset->d_s3_snap_zone_rearm, h_rearm_ones, sizeof(h_rearm_ones), cudaMemcpyHostToDevice, stream);
+        }
     }
     if (h_raw_io_pinned)    std::memset(h_raw_io_pinned,    0, kRawFrameBytes);
     if (h_stim_io_pinned)   std::memset(h_stim_io_pinned,   0, kStimCmdBytes);
@@ -1134,6 +1255,8 @@ int32_t ClosedLoopEngine::step_tick(wi_tick_telemetry_t* out_tel) {
                 aux.d_s3_snap_k_est,
                 aux.d_s3_snap_dual,
                 aux.d_s3_snap_last_u,
+                aux.d_s3_snap_sigma_prev,
+                aux.d_s3_snap_zone_rearm,
                 stage2.d_u_nom,
                 stage1.d_mode_rates,
                 plant.d_hw_sense_temp_C,
@@ -1141,6 +1264,8 @@ int32_t ClosedLoopEngine::step_tick(wi_tick_telemetry_t* out_tel) {
                 stage3.d_dc_est_nC,
                 stage3.d_temp_est_C,
                 stage3.d_k_est,
+                stage3.d_sigma_prev,
+                stage3.d_zone_rearm,
                 stage3.d_qp_dual_warm,
                 stage3.d_u_safe,
                 stage3.d_last_u_applied,
@@ -1190,8 +1315,10 @@ int32_t ClosedLoopEngine::step_tick(wi_tick_telemetry_t* out_tel) {
 
         uint32_t sflags = h_s3_tel_pinned->safety_flags;
         if (late_watchdog_trip) {
-            // Clear phantom non-watchdog flags from the aborted post-deadline execution
-            sflags = static_cast<uint32_t>(WI_SAFE_DEADMAN_WATCHDOG);
+            // Clear phantom non-watchdog flags from the aborted post-deadline execution,
+            // while preserving WI_SAFE_NONFINITE_FAULT if rollback detected non-finite inputs.
+            sflags = static_cast<uint32_t>(WI_SAFE_DEADMAN_WATCHDOG)
+                   | (h_s3_tel_pinned->safety_flags & static_cast<uint32_t>(WI_SAFE_NONFINITE_FAULT));
         } else if (current_watchdog_trip) {
             sflags |= static_cast<uint32_t>(WI_SAFE_DEADMAN_WATCHDOG);
         }
@@ -1649,7 +1776,7 @@ void set_sync_mode_cuda(int32_t sync_mode) {
 // - Symmetric 17x17 Gram matrix + 8-step power iteration seeded from strongest row + Gershgorin bound
 // - 1.5e-6 inward ULP slack hn_solve, scale-invariant 0.80x damped dual warm-starting
 // - Up to 120 iters O'Donoghue-Candes adaptive-restart FISTA with KKT early exit
-// - Safeguarded 1D piecewise-linear dual coordinate maximization polish (up to 56 sweeps;
+// - Safeguarded 1D piecewise-linear dual coordinate maximization polish (up to 72 sweeps;
 //   6 inner safeguarded directional-slope Newton-bisection steps on branch==1 upward moves,
 //   exact -lam[k] test + 7-step safeguarded Newton-bisection on [-lam[k], 0] for downward moves)
 // - FP64 constraint verification (<= 2.5e-5) + 1-step deterministic scalar-shrink fallback
@@ -1667,7 +1794,7 @@ static float cpu_stage3_qp_solve(
     constexpr int M = WI_N_STIM_ACTIVE;
     constexpr int K = WI_CBF_MAX_CONSTR; // 17 non-collinear rows
     constexpr int kMaxIters        = 120;
-    constexpr int kMaxPolishSweeps = 56;
+    constexpr int kMaxPolishSweeps = 72;
     constexpr int kPowerIters      = 8;
 
     fallback_used = false;
@@ -2136,9 +2263,12 @@ struct CpuStage3FullState {
     float dc_est_nC[WI_N_STIM_ACTIVE]{};
     float temp_est_C[WI_N_HEAT_ZONES]{};
     float k_est[WI_N_HEAT_ZONES]{};
+    float sigma_prev{0.0f};
+    float zone_rearm[WI_N_HEAT_ZONES]{};
     float last_u_applied[WI_N_STIM_ACTIVE]{};
     uint8_t fault_latched[WI_N_STIM_ACTIVE]{};
     float lam_warm[WI_CBF_MAX_CONSTR]{};
+    uint32_t safety_flags{0u};
 };
 
 static void cpu_stage3_assemble_layer5_constraints(
@@ -2147,6 +2277,8 @@ static void cpu_stage3_assemble_layer5_constraints(
     const float mode_sync[WI_N_HEAT_ZONES],
     float glob_sync,
     float sigma_max,
+    float sigma_prev,
+    float zone_rearm[WI_N_HEAT_ZONES],
     const float A[WI_N_MODES][WI_N_MODES],
     const float B[WI_N_MODES][WI_N_STIM_ACTIVE],
     const float bias[WI_N_MODES],
@@ -2186,7 +2318,16 @@ static void cpu_stage3_assemble_layer5_constraints(
 
     const float glob_sig_excess = std::fmax(0.0f, sigma_max - sig_ceil);
     const float glob_sig_span   = std::fmax(0.35f * sig_ceil, 0.05f);
-    const float glob_sig_scale  = std::fmax(0.35f, 1.0f - (glob_sig_excess / glob_sig_span) * 0.65f);
+    float glob_sig_scale        = std::fmax(0.35f, 1.0f - (glob_sig_excess / glob_sig_span) * 0.65f);
+
+    const float dsigma = std::fmax(0.0f, sigma_max - sigma_prev);
+    const bool cliff_vel_active = (sigma_max > 1.15f) && (dsigma > 0.04f);
+    if (cliff_vel_active) {
+        glob_sig_scale *= std::fmax(0.35f, 1.0f - (sigma_max - 1.15f) / 0.08f);
+    }
+    const float issf_vel_mult = cliff_vel_active
+        ? (1.0f + 1.5f * std::fmin(1.0f, dsigma / 0.04f))
+        : 1.0f;
 
     const float sync_ceil = std::fmax(scfg.cbf_sync_ceiling, 0.05f);
     const float sync_lo   = 0.80f * sync_ceil;
@@ -2218,7 +2359,7 @@ static void cpu_stage3_assemble_layer5_constraints(
         const float z_l1         = std::fmax(std::fmax(row_l1[ms[0]], row_l1[ms[1]]),
                                              std::fmax(row_l1[ms[2]], row_l1[ms[3]]));
         const float sig_scale_r  = std::fmax(0.0f, 1.0f - std::fmax(0.0f, (z_l1 - sig_lo) / sig_span));
-        const float delta_issf_r = issf_gain * zone_err;
+        const float delta_issf_r = issf_gain * zone_err * issf_vel_mult;
         const float sync_eff     = std::fmax(mode_sync[r], 0.85f * glob_sync);
         const float sync_scale   = std::fmax(0.0f, 1.0f - std::fmax(0.0f, (sync_eff - sync_lo) / sync_span));
         const float k_val        = (k_est != nullptr) ? k_est[r] : 0.0f;
@@ -2227,22 +2368,35 @@ static void cpu_stage3_assemble_layer5_constraints(
 
         const float drift_brake  = std::fmax(cf - cx, 0.0f);
         const float raw_rhs      = alpha_cbf * (r_ceil - cx) - drift_brake - delta_issf_r;
-        const float rhs_r        = (raw_rhs > 0.0f) ? (raw_rhs * tighten) : raw_rhs;
+        const float rhs_base     = (raw_rhs > 0.0f) ? (raw_rhs * tighten) : raw_rhs;
 
-        if (rhs_r <= 0.0f) {
+        if (rhs_base <= 0.0f) {
             h[1 + r]       = 0.0f;
             zone_infeas[r] = 1;
         } else {
-            h[1 + r]       = rhs_r;
+            h[1 + r]       = rhs_base;
             zone_infeas[r] = 0;
         }
     }
 
-    int32_t n_infeas = 0;
-    for (int r = 0; r < Z; ++r) n_infeas += (zone_infeas[r] != 0) ? 1 : 0;
-    if (n_infeas >= 3) {
+    int32_t n_inf = 0;
+    for (int r = 0; r < Z; ++r) n_inf += (zone_infeas[r] != 0) ? 1 : 0;
+    const bool is_storm = (n_inf >= 8);
+    if (zone_rearm != nullptr) {
+        for (int r = 0; r < Z; ++r) {
+            if (zone_infeas[r] != 0) {
+                if (is_storm) {
+                    zone_rearm[r] = 0.0f;
+                }
+            } else if (zone_rearm[r] < 1.0f) {
+                zone_rearm[r] = std::fmin(1.0f, zone_rearm[r] + detail_ieee::kZoneRearmZapStep);
+                h[1 + r] *= zone_rearm[r];
+            }
+        }
+    }
+    if (n_inf >= 3) {
         h[0] = std::fmax(scfg.max_return_current_uA, 0.0f)
-             * std::fmax(0.25f, 1.0f - 0.15f * static_cast<float>(n_infeas - 2));
+             * std::fmax(0.25f, 1.0f - 0.15f * static_cast<float>(n_inf - 2));
     }
 
     for (int j = 0; j < M; ++j) {
@@ -2320,6 +2474,7 @@ static float cpu_stage3_full_5layer_once(
     constexpr int M = WI_N_STIM_ACTIVE;
     constexpr int Z = WI_N_HEAT_ZONES;
     constexpr int K = WI_CBF_MAX_CONSTR;
+    st.safety_flags = 0u;
 
     // Matches stage3_cbf.cu clinical electrochemistry, bioheat, and cortical constants
     constexpr float kEisSafetyMult        = 1.18f;
@@ -2340,7 +2495,6 @@ static float cpu_stage3_full_5layer_once(
     constexpr float kBioheatDiffPerS      = 0.08f;
     constexpr float kBioheatGammaKPerJ    = 485.0f;
     constexpr float kAsicPowerPerZoneW    = 0.000090f;
-    constexpr float kThermistorMarginC    = 0.03f;
 
     const float pw_us      = std::fmax(scfg.pulse_width_us, 1.0f);
     const float duty       = std::fmin(1.0f, (2.0f * pw_us) / static_cast<float>(WI_TICK_US));
@@ -2351,14 +2505,8 @@ static float cpu_stage3_full_5layer_once(
     const float k_cath     = kRandlesRctOhm * (1.0f - alpha_p) * 1.0e-6f;
     const float k_anod_net = k_cath * (1.0f + kAnodicAsymOverpot - alpha_p);
 
-    // Conservative causal thermistor fusion matching stage3_cbf.cu (t_val = max(t_est, t_sense + 0.03 C))
-    if (hw_temp_C != nullptr) {
-        for (int z = 0; z < Z; ++z) {
-            st.temp_est_C[z] = std::fmax(0.0f, st.temp_est_C[z]);
-            if (std::isfinite(hw_temp_C[z])) {
-                st.temp_est_C[z] = std::fmax(st.temp_est_C[z], hw_temp_C[z] + kThermistorMarginC);
-            }
-        }
+    for (int z = 0; z < Z; ++z) {
+        st.temp_est_C[z] = std::isfinite(st.temp_est_C[z]) ? std::fmax(0.0f, st.temp_est_C[z]) : 0.0f;
     }
 
     float umin[M];
@@ -2375,7 +2523,7 @@ static float cpu_stage3_full_5layer_once(
         bool rail_clipped_now = false;
 
         if (z_meas > kFaultOpenCircuitOhm) fault = 1u;
-        if (z_meas > 0.0f && z_meas < kFaultShortCircuitOhm) fault = 1u;
+        if (z_meas < 0.0f || (z_meas > 0.0f && z_meas < kFaultShortCircuitOhm)) fault = 1u;
         if (vp_meas >= kFaultVpeakRailFrac * rail_V) {
             rail_clipped_now = true;
             if (z_meas <= 0.0f || z_meas > 350000.0f || vp_meas > 3.0f * rail_V) {
@@ -2449,9 +2597,10 @@ static float cpu_stage3_full_5layer_once(
         }
 
         // Layer 4: 16-zone 2D Pennes bioheat throttle (> 0.75 * max_delta_temp_C)
+        // Margin (+0.02 C) applied ONLY at throttle evaluation, NOT fed back into state.
         const int mj    = j >> 1;
         const int zj    = (((mj >> 3) >> 1) << 2) | ((mj & 7) >> 1);
-        const float t_z = st.temp_est_C[zj];
+        const float t_z = st.temp_est_C[zj] + detail_ieee::kThermistorMarginC;
         const float t_lim = std::fmax(scfg.max_delta_temp_C, 0.1f);
         float u_cap_therm = u_cap_charge;
         if (t_z > 0.75f * t_lim) {
@@ -2471,7 +2620,8 @@ static float cpu_stage3_full_5layer_once(
     float G[K][M];
     float h[K];
     cpu_stage3_assemble_layer5_constraints(
-        scfg, modes, mode_sync, glob_sync, sigma_max, A, B, bias, adapt, mode_err, st.k_est, umax, G, h
+        scfg, modes, mode_sync, glob_sync, sigma_max, st.sigma_prev, st.zone_rearm,
+        A, B, bias, adapt, mode_err, st.k_est, umax, G, h
     );
 
     // Layer 5c: Solve 17-constraint preconditioned FISTA + safeguarded 1D coordinate polish QP
@@ -2507,9 +2657,21 @@ static float cpu_stage3_full_5layer_once(
         const float p_tot  = p_zone[z] + kAsicPowerPerZoneW;
         const float dt_val = (-tc / kBioheatTauPerfS + kBioheatDiffPerS * lap
                               + kBioheatGammaKPerJ * p_tot) * kDtSec;
-        float tn = std::fmax(0.0f, tc + dt_val);
-        if (hw_temp_C != nullptr && std::isfinite(hw_temp_C[z])) {
-            tn = std::fmax(tn, hw_temp_C[z] + kThermistorMarginC);
+        const float t_pred = std::fmax(0.0f, tc + dt_val);
+        float tn = t_pred;
+        if (hw_temp_C != nullptr) {
+            if (!std::isfinite(hw_temp_C[z])) {
+                st.safety_flags |= WI_SAFE_NONFINITE_FAULT;
+                tn = std::fmax(scfg.max_delta_temp_C, 0.1f);
+            } else {
+                const float t_f = detail_ieee::fuse_thermistor_ewma_ieee(t_pred, hw_temp_C[z]);
+                if (!std::isfinite(t_f)) {
+                    st.safety_flags |= WI_SAFE_NONFINITE_FAULT;
+                    tn = std::fmax(scfg.max_delta_temp_C, 0.1f);
+                } else {
+                    tn = t_f;
+                }
+            }
         }
         t_next[z] = tn;
     }
@@ -2518,19 +2680,14 @@ static float cpu_stage3_full_5layer_once(
         const int zx = z & 3;
         const int zy = z >> 2;
         const int m0 = (zy * 2) * 8 + (zx * 2);
-        const float r_mean_z = 0.25f * (modes[m0] + modes[m0 + 1] + modes[m0 + 8] + modes[m0 + 9]);
-        const float r_max_z  = std::fmax(std::fmax(modes[m0], modes[m0 + 1]),
-                                         std::fmax(modes[m0 + 8], modes[m0 + 9]));
-        const float r_z_eff  = 0.50f * r_mean_z + 0.50f * r_max_z;
-        const float r_k0     = std::fmax(scfg.cbf_rate_ceiling_Hz + 6.0f, 1.0f);
-        const float r_norm   = r_z_eff / r_k0;
-        const float r2_v     = r_norm * r_norm;
-        const float r4_v     = r2_v * r2_v;
-        const float j_in     = (4.5f * r4_v) / (1.0f + r4_v);
-        const float k_prev   = st.k_est[z];
-        const float j_out    = (2.6f * k_prev) / (0.25f + k_prev) + (k_prev / 1.50f);
-        st.k_est[z]          = std::fmin(std::fmax(k_prev + kDtSec * (j_in - j_out), 0.0f), 2.5f);
+        const float k_next = detail_ieee::step_k_est_ieee(
+            st.k_est[z], modes[m0], modes[m0 + 1], modes[m0 + 8], modes[m0 + 9],
+            std::fmax(scfg.cbf_rate_ceiling_Hz, 1.0f)
+        );
+        st.k_est[z] = std::isfinite(k_next) ? k_next : 2.5f;
     }
+    const float sp_next = detail_ieee::step_sigma_prev_zap_ieee(st.sigma_prev, sigma_max);
+    st.sigma_prev = std::isfinite(sp_next) ? sp_next : 0.0f;
 
     return worst;
 }
@@ -2789,6 +2946,14 @@ int32_t measure_portability_profile_cuda(
                 cudaMemsetAsync(s3_probe.d_dc_est_nC,      0, WI_N_STIM_ACTIVE  * sizeof(float),   eng->stream);
                 cudaMemsetAsync(s3_probe.d_temp_est_C,     0, WI_N_HEAT_ZONES   * sizeof(float),   eng->stream);
                 cudaMemsetAsync(s3_probe.d_k_est,          0, WI_N_HEAT_ZONES   * sizeof(float),   eng->stream);
+                if (s3_probe.d_sigma_prev) {
+                    cudaMemsetAsync(s3_probe.d_sigma_prev, 0, sizeof(float), eng->stream);
+                }
+                if (s3_probe.d_zone_rearm) {
+                    float h_rearm_ones[WI_N_HEAT_ZONES];
+                    for (int z = 0; z < WI_N_HEAT_ZONES; ++z) h_rearm_ones[z] = 1.0f;
+                    cudaMemcpyAsync(s3_probe.d_zone_rearm, h_rearm_ones, sizeof(h_rearm_ones), cudaMemcpyHostToDevice, eng->stream);
+                }
                 cudaMemsetAsync(s3_probe.d_fault_latched,  0, WI_N_STIM_ACTIVE  * sizeof(uint8_t), eng->stream);
                 cudaMemsetAsync(s3_probe.d_qp_dual_warm,   0, WI_CBF_MAX_CONSTR * sizeof(float),   eng->stream);
                 cudaMemsetAsync(s3_probe.d_last_u_applied, 0, WI_N_STIM_ACTIVE  * sizeof(float),   eng->stream);
@@ -2972,8 +3137,10 @@ int32_t measure_portability_profile_cuda(
             umax[j] = u_box_hi_7;
         }
         float k_est_zero[WI_N_HEAT_ZONES]{};
+        float rearm_ones_7a[WI_N_HEAT_ZONES];
+        for (int z = 0; z < WI_N_HEAT_ZONES; ++z) rearm_ones_7a[z] = 1.0f;
         cpu_stage3_assemble_layer5_constraints(
-            eng->cfg.safety, modes, mode_sync, glob_sync, 0.72f,
+            eng->cfg.safety, modes, mode_sync, glob_sync, 0.72f, 0.0f, rearm_ones_7a,
             A_mat, B_mat, bias, adapt, mode_err, k_est_zero, umax, G_shared, h_shared
         );
 
@@ -3014,6 +3181,48 @@ int32_t measure_portability_profile_cuda(
             st.rs_est_ohm[j]     = 72000.0f;
             st.last_u_applied[j] = 0.0f;
         }
+        for (int z = 0; z < WI_N_HEAT_ZONES; ++z) {
+            st.zone_rearm[z] = 1.0f;
+        }
+        auto step_cpu_interzap_passive_19 = [&]() {
+            constexpr float kDtSec             = 0.0005f;
+            constexpr float kBioheatTauPerfS   = 2.0f;
+            constexpr float kBioheatDiffPerS   = 0.08f;
+            constexpr float kBioheatGammaKPerJ = 485.0f;
+            constexpr float kAsicPowerPerZoneW = 0.000090f;
+            const float r_ceil_p = std::fmax(eng->cfg.safety.cbf_rate_ceiling_Hz, 1.0f);
+            for (int j = 0; j < WI_N_STIM_ACTIVE; ++j) {
+                st.vpol_est[j]  *= 0.0422f;   // 19 listen ticks @ 3.0 ms passive shorting
+                st.dc_est_nC[j] *= 0.990545f; // 19 listen ticks @ 1.0 s slow DC decay
+            }
+            for (int pt = 0; pt < 19; ++pt) {
+                float t_next_p[WI_N_HEAT_ZONES];
+                for (int z = 0; z < WI_N_HEAT_ZONES; ++z) {
+                    const int zx = z & 3, zy = z >> 2;
+                    const float tc = st.temp_est_C[z];
+                    float lap = 0.0f;
+                    if (zx > 0) lap += st.temp_est_C[z - 1] - tc;
+                    if (zx < 3) lap += st.temp_est_C[z + 1] - tc;
+                    if (zy > 0) lap += st.temp_est_C[z - 4] - tc;
+                    if (zy < 3) lap += st.temp_est_C[z + 4] - tc;
+                    const float dt_v = (-tc / kBioheatTauPerfS + kBioheatDiffPerS * lap
+                                        + kBioheatGammaKPerJ * kAsicPowerPerZoneW) * kDtSec;
+                    const float t_pr = std::fmax(0.0f, tc + dt_v);
+                    t_next_p[z] = detail_ieee::fuse_thermistor_ewma_ieee(t_pr, hw_temp_C[z]);
+                }
+                for (int z = 0; z < WI_N_HEAT_ZONES; ++z) {
+                    st.temp_est_C[z] = std::isfinite(t_next_p[z]) ? t_next_p[z] : 0.0f;
+                    const int zx = z & 3, zy = z >> 2;
+                    const int m0 = (zy * 2) * 8 + (zx * 2);
+                    const float kn = detail_ieee::step_k_est_ieee(
+                        st.k_est[z], modes[m0], modes[m0 + 1], modes[m0 + 8], modes[m0 + 9], r_ceil_p
+                    );
+                    st.k_est[z] = std::isfinite(kn) ? kn : 2.5f;
+                }
+                const float sp = detail_ieee::step_sigma_prev_passive_ieee(st.sigma_prev);
+                st.sigma_prev = std::isfinite(sp) ? sp : 0.0f;
+            }
+        };
 
         for (int w = 0; w < 50; ++w) {
             bool fb = false;
@@ -3022,10 +3231,7 @@ int32_t measure_portability_profile_cuda(
                 A_mat, B_mat, bias, adapt, mode_err, hw_vpeak, hw_z_ohm, hw_temp_C,
                 0.72f, uout, fb
             );
-            for (int j = 0; j < WI_N_STIM_ACTIVE; ++j) {
-                st.vpol_est[j]  *= 0.0422f;   // 19 listen ticks @ 3.0 ms passive shorting
-                st.dc_est_nC[j] *= 0.990545f; // 19 listen ticks @ 1.0 s slow DC decay
-            }
+            step_cpu_interzap_passive_19();
         }
 
         std::vector<double> cpu_full_us(static_cast<size_t>(cpu_iters), 0.0);
@@ -3047,11 +3253,8 @@ int32_t measure_portability_profile_cuda(
             }
             if (fb) ++fb_count;
             sink = uout[1];
-            // Apply 19-listen-tick inter-zap passive decay outside timed window (100 Hz TDM cadence)
-            for (int j = 0; j < WI_N_STIM_ACTIVE; ++j) {
-                st.vpol_est[j]  *= 0.0422f;
-                st.dc_est_nC[j] *= 0.990545f;
-            }
+            // Apply 19-listen-tick inter-zap passive decay + bioheat + k_est + sigma_prev outside timed window
+            step_cpu_interzap_passive_19();
         }
         (void)sink;
         std::sort(cpu_full_us.begin(), cpu_full_us.end());
@@ -3072,4 +3275,51 @@ int32_t measure_portability_profile_cuda(
 }
 
 } // namespace detail
+
+extern "C" WRITEIN_API void wi_internal_get_device_info(
+    char* out_gpu_name,
+    int32_t name_buf_bytes,
+    int32_t* out_sm_major,
+    int32_t* out_sm_minor,
+    int32_t* out_sync_mode,
+    int32_t* out_n_neurons,
+    uint32_t* out_rollback_sram_bytes
+) {
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) {
+        cudaGetLastError();
+    }
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, dev) == cudaSuccess) {
+        if (out_sm_major) *out_sm_major = prop.major;
+        if (out_sm_minor) *out_sm_minor = prop.minor;
+        if (out_gpu_name && name_buf_bytes > 1) {
+            std::strncpy(out_gpu_name, prop.name, static_cast<size_t>(name_buf_bytes - 1));
+            out_gpu_name[name_buf_bytes - 1] = '\0';
+        }
+    } else {
+        cudaGetLastError();
+        if (out_sm_major) *out_sm_major = 0;
+        if (out_sm_minor) *out_sm_minor = 0;
+        if (out_gpu_name && name_buf_bytes > 1) {
+            std::strncpy(out_gpu_name, "unknown", static_cast<size_t>(name_buf_bytes - 1));
+            out_gpu_name[name_buf_bytes - 1] = '\0';
+        }
+    }
+    if (out_sync_mode) {
+        *out_sync_mode = g_effective_sync_mode.load(std::memory_order_acquire);
+    }
+    if (out_n_neurons) {
+        *out_n_neurons = WI_N_NEURONS;
+    }
+    if (out_rollback_sram_bytes) {
+        // Exact EngineAuxState pre-Zap snapshot device buffers:
+        // d_s3_snap_vpol(128) + d_s3_snap_dc(128) + d_s3_snap_temp(16) + d_s3_snap_k_est(16)
+        // + d_s3_snap_dual(17) + d_s3_snap_last_u(128) + d_s3_snap_sigma_prev(1) + d_s3_snap_zone_rearm(16) = 450 floats = 1800 B
+        *out_rollback_sram_bytes = static_cast<uint32_t>(
+            (WI_N_STIM_ACTIVE * 3 + WI_N_HEAT_ZONES * 3 + WI_CBF_MAX_CONSTR + 1) * sizeof(float)
+        );
+    }
+}
+
 } // namespace writein

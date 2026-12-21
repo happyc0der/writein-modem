@@ -1248,6 +1248,211 @@ int main() {
                 ++failures;
             }
 
+            // (11) Huge-finite 1e20f and +Inf in d_demixed_modes:
+            //      1e20f -> step_k_est_ieee clamps r_z_eff <= 1e4f, stays finite (no NaN/Inf in d_k_est).
+            //      +Inf  -> fail closed d_k_est[5] == 2.5f + WI_SAFE_NONFINITE_FAULT.
+            upload_clean();
+            std::vector<float> huge_modes = h_modes;
+            huge_modes[18] = 1.0e20f;
+            cudaMemcpyAsync(d_modes, huge_modes.data(), huge_modes.size() * sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float h_k_huge[WI_N_HEAT_ZONES]{};
+            cudaMemcpy(h_k_huge, shield.d_k_est, sizeof(h_k_huge), cudaMemcpyDeviceToHost);
+            if (!std::isfinite(h_k_huge[5]) || h_k_huge[5] < 0.0f || h_k_huge[5] > 2.5f) {
+                std::fprintf(stderr, "FAIL Suite 4b(11) (1e20f d_demixed_modes): k5=%.6f\n", h_k_huge[5]);
+                ++failures;
+            }
+            upload_clean();
+            cudaMemcpyAsync(d_modes + 18, &pinf, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float h_k_inf[WI_N_HEAT_ZONES]{};
+            cudaMemcpy(h_k_inf, shield.d_k_est, sizeof(h_k_inf), cudaMemcpyDeviceToHost);
+            if (h_k_inf[5] != 2.5f || (tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u) {
+                std::fprintf(stderr, "FAIL Suite 4b(11) (+Inf d_demixed_modes): k5=%.6f flags=0x%x\n", h_k_inf[5], tel.safety_flags);
+                ++failures;
+            }
+            upload_clean();
+            const float neg_huge = -1.0e38f;
+            cudaMemcpyAsync(d_modes + 18, &neg_huge, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float h_k_neg[WI_N_HEAT_ZONES]{};
+            cudaMemcpy(h_k_neg, shield.d_k_est, sizeof(h_k_neg), cudaMemcpyDeviceToHost);
+            if (h_k_neg[5] != 2.5f || (tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u) {
+                std::fprintf(stderr, "FAIL Suite 4b(11) (-1e38f d_demixed_modes): k5=%.6f flags=0x%x\n", h_k_neg[5], tel.safety_flags);
+                ++failures;
+            }
+
+            // (12) Case-0 (is_zap_slot = 0) NaN in d_demixed_modes, d_hw_sense_temp_C, d_k_est,
+            //      d_sigma_prev, and d_zone_rearm -> WI_SAFE_NONFINITE_FAULT + fail-closed resets.
+            auto run_one_case0 = [&](Stage3TelemetryDev& out_tel) {
+                shield.enqueue_step(
+                    runner.stream, d_unom, d_modes, d_sync, d_gstats,
+                    d_A, d_B, d_bias, d_adapt, d_sig, d_merr, d_vpk, d_z,
+                    WI_MODE_SHIELDED_CBF, /*is_zap_slot=*/0, /*watchdog_zero=*/0, d_temp
+                );
+                cudaMemcpyAsync(&out_tel, shield.d_tel, sizeof(Stage3TelemetryDev), cudaMemcpyDeviceToHost, runner.stream);
+                cudaStreamSynchronize(runner.stream);
+            };
+            upload_clean();
+            cudaMemcpyAsync(d_modes + 18, &qnan, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_case0(tel);
+            float c0_k5 = 0.0f;
+            cudaMemcpy(&c0_k5, shield.d_k_est + 5, sizeof(float), cudaMemcpyDeviceToHost);
+            if ((tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u || c0_k5 != 2.5f) {
+                std::fprintf(stderr, "FAIL Suite 4b(12a) (Case-0 d_demixed_modes NaN): k5=%.3f flags=0x%x\n", c0_k5, tel.safety_flags);
+                ++failures;
+            }
+            upload_clean();
+            cudaMemcpyAsync(d_temp + 2, &qnan, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_case0(tel);
+            float c0_t2 = 0.0f;
+            cudaMemcpy(&c0_t2, shield.d_temp_est_C + 2, sizeof(float), cudaMemcpyDeviceToHost);
+            if ((tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u || !std::isfinite(c0_t2) || c0_t2 < 0.99f) {
+                std::fprintf(stderr, "FAIL Suite 4b(12b) (Case-0 d_hw_sense_temp_C NaN): t2=%.3f flags=0x%x\n", c0_t2, tel.safety_flags);
+                ++failures;
+            }
+            upload_clean();
+            cudaMemcpyAsync(shield.d_k_est + 4, &qnan, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_case0(tel);
+            float c0_k4 = 0.0f;
+            cudaMemcpy(&c0_k4, shield.d_k_est + 4, sizeof(float), cudaMemcpyDeviceToHost);
+            if ((tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u || c0_k4 != 2.5f) {
+                std::fprintf(stderr, "FAIL Suite 4b(12c) (Case-0 d_k_est NaN): k4=%.3f flags=0x%x\n", c0_k4, tel.safety_flags);
+                ++failures;
+            }
+            upload_clean();
+            cudaMemcpyAsync(shield.d_sigma_prev, &qnan, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_case0(tel);
+            float c0_sp = -1.0f;
+            cudaMemcpy(&c0_sp, shield.d_sigma_prev, sizeof(float), cudaMemcpyDeviceToHost);
+            if ((tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u || c0_sp != 0.0f) {
+                std::fprintf(stderr, "FAIL Suite 4b(12d) (Case-0 d_sigma_prev NaN): sp=%.3f flags=0x%x\n", c0_sp, tel.safety_flags);
+                ++failures;
+            }
+            upload_clean();
+            cudaMemcpyAsync(shield.d_zone_rearm + 6, &qnan, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_case0(tel);
+            float c0_zr6 = -1.0f;
+            cudaMemcpy(&c0_zr6, shield.d_zone_rearm + 6, sizeof(float), cudaMemcpyDeviceToHost);
+            if ((tel.safety_flags & WI_SAFE_NONFINITE_FAULT) == 0u || c0_zr6 != 0.0f) {
+                std::fprintf(stderr, "FAIL Suite 4b(12e) (Case-0 d_zone_rearm NaN): zr6=%.3f flags=0x%x\n", c0_zr6, tel.safety_flags);
+                ++failures;
+            }
+
+            // (13) Negative corrupted z_meas = -500.0f latches channel fault (u == 0, fault_latched == 1)
+            upload_clean();
+            const float neg_z = -500.0f;
+            cudaMemcpyAsync(d_z + 11, &neg_z, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            uint8_t fl11 = 0u;
+            cudaMemcpy(&fl11, shield.d_fault_latched + 11, sizeof(uint8_t), cudaMemcpyDeviceToHost);
+            if (u_s3[11] != 0.0f || fl11 == 0u) {
+                std::fprintf(stderr, "FAIL Suite 4b(13) (negative z_meas=-500): u[11]=%.4f latched=%u\n", u_s3[11], (unsigned)fl11);
+                ++failures;
+            }
+
+            // (14) Physics-floor upward-only EWMA thermistor fusion:
+            //      (a) stuck-at-0 C thermistor NEVER pulls d_temp_est_C below t_pred
+            //      (b) sudden +1.5 C jump drives d_temp_est_C > 0.95 C within <= 2 ticks
+            upload_clean();
+            const float t_init_05 = 0.50f;
+            cudaMemcpyAsync(shield.d_temp_est_C + 3, &t_init_05, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            const float t_zero = 0.0f;
+            cudaMemcpyAsync(d_temp + 3, &t_zero, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_case0(tel);
+            float t_after_zero = 0.0f;
+            cudaMemcpy(&t_after_zero, shield.d_temp_est_C + 3, sizeof(float), cudaMemcpyDeviceToHost);
+            // Analytical passive decay for 1 tick (0.5 ms) from 0.50 C with ASIC power:
+            const float t_pred_ref = 0.50f + (-0.50f / 2.0f + 0.08f * (0.0f - 4.0f * 0.50f) + 485.0f * 0.000090f) * 0.0005f;
+            if (!std::isfinite(t_after_zero) || t_after_zero < t_pred_ref - 1.0e-5f) {
+                std::fprintf(stderr, "FAIL Suite 4b(14a) (stuck-at-0 thermistor): t=%.6f < t_pred=%.6f\n",
+                             t_after_zero, t_pred_ref);
+                ++failures;
+            }
+            upload_clean();
+            const float t_jump_15 = 1.50f;
+            cudaMemcpyAsync(d_temp + 3, &t_jump_15, sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_case0(tel);
+            run_one_case0(tel);
+            float t_after_jump = 0.0f;
+            cudaMemcpy(&t_after_jump, shield.d_temp_est_C + 3, sizeof(float), cudaMemcpyDeviceToHost);
+            if (!std::isfinite(t_after_jump) || t_after_jump <= 0.95f) {
+                std::fprintf(stderr, "FAIL Suite 4b(14b) (+1.5C jump 2-tick response): t=%.6f <= 0.95\n", t_after_jump);
+                ++failures;
+            }
+
+            // Focused lifecycle test: d_sigma_prev / d_zone_rearm reset, partial storm (n_inf=4 < 8)
+            // non-reset, global storm (n_inf=8 >= 8) clamp->0, 3-Zap ramp (0.34 -> 0.68 -> 1.00),
+            // and persistent SRAM accounting.
+            upload_clean();
+            float sp_rst = -1.0f, zr_rst[WI_N_HEAT_ZONES]{};
+            cudaMemcpy(&sp_rst, shield.d_sigma_prev, sizeof(float), cudaMemcpyDeviceToHost);
+            cudaMemcpy(zr_rst, shield.d_zone_rearm, sizeof(zr_rst), cudaMemcpyDeviceToHost);
+            bool rst_ok = (sp_rst == 0.0f);
+            for (int z = 0; z < WI_N_HEAT_ZONES; ++z) if (zr_rst[z] != 1.0f) rst_ok = false;
+
+            // (a) Partial clamp (Zones 0,1,4,5 hot -> n_inf == 4 < 8) must leave zone_rearm[5] == 1.00f
+            std::vector<float> partial_modes = h_modes;
+            for (int rz : {0, 1, 4, 5}) {
+                const int m0 = ((rz >> 2) * 2) * 8 + ((rz & 3) * 2);
+                partial_modes[m0] = 52.0f; partial_modes[m0 + 1] = 52.0f;
+                partial_modes[m0 + 8] = 52.0f; partial_modes[m0 + 9] = 52.0f;
+            }
+            cudaMemcpyAsync(d_modes, partial_modes.data(), partial_modes.size() * sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float zr5_single = 0.0f;
+            cudaMemcpy(&zr5_single, shield.d_zone_rearm + 5, sizeof(float), cudaMemcpyDeviceToHost);
+
+            // (b) Global multi-zone storm (Zones 0..7 hot -> n_inf == 8 >= 8) resets clamped zones to 0.00f,
+            //     then 3 calm Zaps ramp 0.34 -> 0.68 -> 1.00 while unclamped Zone 15 stays 1.00f.
+            std::vector<float> storm_modes = h_modes;
+            for (int rz = 0; rz < 8; ++rz) {
+                const int m0 = ((rz >> 2) * 2) * 8 + ((rz & 3) * 2);
+                storm_modes[m0] = 52.0f; storm_modes[m0 + 1] = 52.0f;
+                storm_modes[m0 + 8] = 52.0f; storm_modes[m0 + 9] = 52.0f;
+            }
+            cudaMemcpyAsync(d_modes, storm_modes.data(), storm_modes.size() * sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float zr5_storm = 1.0f, zr15_storm = 0.0f;
+            cudaMemcpy(&zr5_storm,  shield.d_zone_rearm + 5,  sizeof(float), cudaMemcpyDeviceToHost);
+            cudaMemcpy(&zr15_storm, shield.d_zone_rearm + 15, sizeof(float), cudaMemcpyDeviceToHost);
+
+            cudaMemcpyAsync(d_modes, h_modes.data(), h_modes.size() * sizeof(float), cudaMemcpyHostToDevice, runner.stream);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float zr5_r1 = 0.0f;
+            cudaMemcpy(&zr5_r1, shield.d_zone_rearm + 5, sizeof(float), cudaMemcpyDeviceToHost);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float zr5_r2 = 0.0f;
+            cudaMemcpy(&zr5_r2, shield.d_zone_rearm + 5, sizeof(float), cudaMemcpyDeviceToHost);
+            run_one_zap(WI_MODE_SHIELDED_CBF, u_s3, tel);
+            float zr5_r3 = 0.0f;
+            cudaMemcpy(&zr5_r3, shield.d_zone_rearm + 5, sizeof(float), cudaMemcpyDeviceToHost);
+
+            // Verify persistent SRAM includes +68 B for d_sigma_prev (4 B) + d_zone_rearm (64 B):
+            // 5*128*4 (vpol,rs,dc,u_safe,last_u) + 3*16*4 (temp,k_est,zone_rearm) + 4 (sigma_prev)
+            // + 128 (fault_latched) + 17*4 (dual_warm) + 40 (Stage3TelemetryDev) = 2992 B
+            const uint32_t expected_s3_sram = static_cast<uint32_t>(
+                WI_N_STIM_ACTIVE * 5 * sizeof(float) + WI_N_HEAT_ZONES * 3 * sizeof(float) +
+                sizeof(float) + WI_N_STIM_ACTIVE * sizeof(uint8_t) +
+                WI_CBF_MAX_CONSTR * sizeof(float) + sizeof(Stage3TelemetryDev)
+            );
+            if (!rst_ok || zr5_single != 1.0f || zr5_storm != 0.0f || zr15_storm != 1.0f ||
+                !(zr5_r1 > 0.30f && zr5_r1 < 0.38f) ||
+                !(zr5_r2 > 0.64f && zr5_r2 < 0.72f) || zr5_r3 != 1.0f ||
+                shield.persistent_sram_bytes() != expected_s3_sram) {
+                std::fprintf(stderr,
+                    "FAIL Suite 4b (sigma_prev/zone_rearm lifecycle): rst=%d s1=%.2f st=%.2f u15=%.2f r1=%.2f r2=%.2f r3=%.2f sram=%u/%u\n",
+                    (int)rst_ok, zr5_single, zr5_storm, zr15_storm, zr5_r1, zr5_r2, zr5_r3,
+                    shield.persistent_sram_bytes(), expected_s3_sram);
+                ++failures;
+            }
+
+            // Frozen C-ABI struct size assertions (64 / 148 / 120 / 296)
+            static_assert(sizeof(wi_safety_config_t) == 64, "Frozen ABI wi_safety_config_t != 64 B");
+            static_assert(sizeof(wi_engine_config_t) == 148, "Frozen ABI wi_engine_config_t != 148 B");
+            static_assert(sizeof(wi_tick_telemetry_t) == 120, "Frozen ABI wi_tick_telemetry_t != 120 B");
+            static_assert(sizeof(wi_portability_profile_t) == 296, "Frozen ABI wi_portability_profile_t != 296 B");
+
             cudaFree(d_unom); cudaFree(d_modes); cudaFree(d_sync); cudaFree(d_gstats);
             cudaFree(d_A); cudaFree(d_B); cudaFree(d_bias); cudaFree(d_adapt);
             cudaFree(d_sig); cudaFree(d_merr); cudaFree(d_vpk); cudaFree(d_z); cudaFree(d_temp);

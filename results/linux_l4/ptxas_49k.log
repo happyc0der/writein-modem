@@ -1,0 +1,183 @@
+=== CONFIGURE: cmake -S . -B build_49k -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=89 -DWRITEIN_N_NEURONS=49152 -DWRITEIN_PTXAS_VERBOSE=ON (rc=0) ===
+-- The CXX compiler identification is GNU 13.3.0
+-- The CUDA compiler identification is NVIDIA 13.0.88 with host compiler GNU 13.3.0
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Detecting CUDA compiler ABI info
+-- Detecting CUDA compiler ABI info - done
+-- Check for working CUDA compiler: /usr/local/cuda/bin/nvcc - skipped
+-- Detecting CUDA compile features
+-- Detecting CUDA compile features - done
+-- Found CUDAToolkit: /usr/local/cuda/targets/x86_64-linux/include;/usr/local/cuda/targets/x86_64-linux/include/cccl (found version "13.0.88")
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Configuring done (2.8s)
+-- Generating done (0.0s)
+-- Build files have been written to: build_49k
+
+=== BUILD: cmake --build build_49k -j (rc=0) ===
+[1/19] Building CXX object CMakeFiles/writein_core.dir/src/c_api.cpp.o
+[2/19] Building CXX object CMakeFiles/test_electrochem.dir/tests/test_electrochem.cpp.o
+[3/19] Building CXX object CMakeFiles/test_plant_seizure.dir/tests/test_plant_seizure.cpp.o
+[4/19] Building CXX object CMakeFiles/test_stage1_causality.dir/tests/test_stage1_causality.cpp.o
+[5/19] Building CXX object CMakeFiles/replay_real.dir/apps/replay_real.cpp.o
+[6/19] Building CUDA object CMakeFiles/writein_core.dir/src/plant_adex.cu.o
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b724k_plant_render_phospheneEPKfPfS2_PNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b724k_plant_render_phospheneEPKfPfS2_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 10240 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 18.173 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b728k_plant_synthesize_raw_frameEiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPKhPKfS6_S6_S4_S6_S6_PfS7_S7_S6_S6_S7_PsPNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b728k_plant_synthesize_raw_frameEiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPKhPKfS6_S6_S4_S6_S6_PfS7_S7_S6_S6_S7_PsPNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 125 registers, used 1 barriers, 1560 bytes smem, 600 bytes cmem[0]
+ptxas info    : Compile time = 206.466 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b723k_plant_finalize_oracleEPfS1_PiPNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b723k_plant_finalize_oracleEPfS1_PiPNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 79 registers, used 1 barriers, 640 bytes smem, 384 bytes cmem[0]
+ptxas info    : Compile time = 22.525 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b720k_plant_step_neuronsEiPfS1_S1_S1_S1_S1_S1_PKfS3_PhS1_PjPmS3_S3_S3_PNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b720k_plant_step_neuronsEiPfS1_S1_S1_S1_S1_S1_PKfS3_PhS1_PjPmS3_S3_S3_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 63 registers, used 1 barriers, 5380 bytes smem, 496 bytes cmem[0]
+ptxas info    : Compile time = 35.989 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b723k_plant_synaptic_gatherEiNS_17wi_fault_config_tEPKiPKfPKhPKmS5_PfSA_SA_PNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b723k_plant_synaptic_gatherEiNS_17wi_fault_config_tEPKiPKfPKhPKmS5_PfSA_SA_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 16 bytes smem, 480 bytes cmem[0]
+ptxas info    : Compile time = 11.212 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b734k_plant_precompute_and_electrochemEPKfiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPfS2_S5_S5_S5_S5_S5_S5_S5_PNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b734k_plant_precompute_and_electrochemEPKfiiNS_17wi_fault_config_tENS_18wi_safety_config_tEPfS2_S5_S5_S5_S5_S5_S5_S5_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 3300 bytes smem, 568 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 40.953 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b722k_plant_reset_channelsEjPfS1_S1_S1_S1_S1_S1_PNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b722k_plant_reset_channelsEjPfS1_S1_S1_S1_S1_S1_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 34 registers, used 0 barriers, 424 bytes cmem[0]
+ptxas info    : Compile time = 4.481 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b726k_plant_reset_aux_and_stimEjiNS_12wi_coating_tENS_17wi_fault_config_tEPfS3_PiS3_S3_S3_S3_S3_S3_S3_S3_S3_PNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b726k_plant_reset_aux_and_stimEjiNS_12wi_coating_tENS_17wi_fault_config_tEPfS3_PiS3_S3_S3_S3_S3_S3_S3_S3_S3_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 520 bytes cmem[0]
+ptxas info    : Compile time = 15.209 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b717k_plant_build_csrEjPKfS2_PiPfPh' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b717k_plant_build_csrEjPKfS2_PiPfPh
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 0 barriers, 400 bytes cmem[0]
+ptxas info    : Compile time = 16.663 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b721k_plant_reset_neuronsEjPfS1_S1_S1_S1_S1_S1_S1_S1_PhS2_S1_PjPmS1_S2_PNS_16PlantOracleStateE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__3e21274b_13_plant_adex_cu_a28193b721k_plant_reset_neuronsEjPfS1_S1_S1_S1_S1_S1_S1_S1_PhS2_S1_PjPmS1_S2_PNS_16PlantOracleStateE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 496 bytes cmem[0]
+ptxas info    : Compile time = 28.596 ms
+[7/19] Building CUDA object CMakeFiles/writein_core.dir/src/stage1_demix.cu.o
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f228stage1_sync_and_stats_kernelEPKfS2_S2_PKiS2_PfiiiS5_S5_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f228stage1_sync_and_stats_kernelEPKfS2_S2_PKiS2_PfiiiS5_S5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 32 registers, used 1 barriers, 192 bytes smem, 432 bytes cmem[0], 8 bytes cmem[2]
+ptxas info    : Compile time = 56.813 ms
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f229stage1_tiled_omp_demix_kernelEPKfS2_PKiPfiiS5_S5_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f229stage1_tiled_omp_demix_kernelEPKfS2_PKiPfiiS5_S5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 40 registers, used 0 barriers, 2676 bytes smem, 408 bytes cmem[0]
+ptxas info    : Compile time = 390.345 ms
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f233stage1_artifact_car_filter_kernelEPKsPKfiiiiPfS5_S5_S5_S5_S5_S5_S5_S5_PiS5_S5_S5_S4_S5_S5_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f233stage1_artifact_car_filter_kernelEPKsPKfiiiiPfS5_S5_S5_S5_S5_S5_S5_S5_PiS5_S5_S5_S4_S5_S5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 1084 bytes smem, 512 bytes cmem[0], 16 bytes cmem[2]
+ptxas info    : Compile time = 272.041 ms
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f225stage1_reset_state_kernelEPfS1_S1_S1_Pi' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f225stage1_reset_state_kernelEPfS1_S1_S1_Pi
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 392 bytes cmem[0]
+ptxas info    : Compile time = 2.733 ms
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f227stage1_init_stim_lut_kernelEPf' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f227stage1_init_stim_lut_kernelEPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 10 registers, used 0 barriers, 360 bytes cmem[0]
+ptxas info    : Compile time = 1.755 ms
+ptxas info    : Compiling entry function '_ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f228stage1_init_templates_kernelEPfj' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein48_GLOBAL__N__5842f228_15_stage1_demix_cu_b72145f228stage1_init_templates_kernelEPfj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers, 364 bytes cmem[0]
+ptxas info    : Compile time = 3.857 ms
+[8/19] Building CUDA object CMakeFiles/writein_core.dir/src/stage2_mpc.cu.o
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b23stage2_mpc_fista_kernelEPKfS2_S2_S2_S2_S2_S2_S2_S2_iiifffffPfS3_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b23stage2_mpc_fista_kernelEPKfS2_S2_S2_S2_S2_S2_S2_S2_iiifffffPfS3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 53 registers, used 1 barriers, 41800 bytes smem, 472 bytes cmem[0]
+ptxas info    : Compile time = 144.935 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b23stage2_sigma_max_kernelEPKfPf' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b23stage2_sigma_max_kernelEPKfPf
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 24 registers, used 1 barriers, 17188 bytes smem, 368 bytes cmem[0]
+ptxas info    : Compile time = 69.956 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b24stage2_rls_update_kernelEPKfS2_fiPfS3_S3_S3_S3_S3_S3_S3_S3_S3_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b24stage2_rls_update_kernelEPKfS2_fiPfS3_S3_S3_S3_S3_S3_S3_S3_S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 38 registers, used 1 barriers, 2632 bytes smem, 456 bytes cmem[0]
+ptxas info    : Compile time = 123.062 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b26stage2_listen_accum_kernelEPKfS2_PKiiPfS5_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b26stage2_listen_accum_kernelEPKfS2_PKiiPfS5_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 18 registers, used 1 barriers, 16 bytes smem, 400 bytes cmem[0]
+ptxas info    : Compile time = 8.513 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b24stage2_init_model_kernelEPfS1_S1_S1_S1_S1_S1_S1_S1_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__75f45fbe_13_stage2_mpc_cu_4760927b24stage2_init_model_kernelEPfS1_S1_S1_S1_S1_S1_S1_S1_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 22 registers, used 0 barriers, 424 bytes cmem[0]
+ptxas info    : Compile time = 7.593 ms
+[9/19] Building CXX object CMakeFiles/bench_rt.dir/apps/bench_rt.cpp.o
+[10/19] Building CUDA object CMakeFiles/test_cbf_qp.dir/tests/test_cbf_qp.cu.o
+ptxas info    : 0 bytes gmem
+[11/19] Building CUDA object CMakeFiles/writein_core.dir/src/pipeline_graph.cu.o
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein50_GLOBAL__N__61584e58_17_pipeline_graph_cu_f2d61fe730k_s3_rollback_watchdog_passiveEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_S3_PNS_18Stage3TelemetryDevEff' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein50_GLOBAL__N__61584e58_17_pipeline_graph_cu_f2d61fe730k_s3_rollback_watchdog_passiveEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_S3_PNS_18Stage3TelemetryDevEff
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 1 barriers, 288 bytes smem, 528 bytes cmem[0]
+ptxas info    : Compile time = 46.010 ms
+ptxas info    : Compiling entry function '_ZN7writein50_GLOBAL__N__61584e58_17_pipeline_graph_cu_f2d61fe721k_s3_snapshot_pre_zapEPKfS2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein50_GLOBAL__N__61584e58_17_pipeline_graph_cu_f2d61fe721k_s3_snapshot_pre_zapEPKfS2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 20 registers, used 0 barriers, 480 bytes cmem[0]
+ptxas info    : Compile time = 3.696 ms
+[12/19] Building CUDA object CMakeFiles/writein_core.dir/src/stage3_cbf.cu.o
+ptxas info    : 0 bytes gmem
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae19k_bench_cbf_qp_wcetEPKfS2_S2_S2_S2_PfPiPjS4_S4_' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae19k_bench_cbf_qp_wcetEPKfS2_S2_S2_S2_PfPiPjS4_S4_
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 64 registers, used 1 barriers, 22472 bytes smem, 432 bytes cmem[0], 32 bytes cmem[2]
+ptxas info    : Compile time = 513.077 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae22k_stage3_safety_shieldEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_PhS3_S3_S3_PNS_18Stage3TelemetryDevENS0_19Stage3RuntimeParamsE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae22k_stage3_safety_shieldEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_PhS3_S3_S3_PNS_18Stage3TelemetryDevENS0_19Stage3RuntimeParamsE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 75 registers, used 1 barriers, 23828 bytes smem, 644 bytes cmem[0], 32 bytes cmem[2]
+ptxas info    : Compile time = 1195.647 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae14k_stage3_resetENS_12wi_coating_tEPfS2_S2_S2_S2_S2_S2_PhS2_S2_S2_PNS_18Stage3TelemetryDevE' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae14k_stage3_resetENS_12wi_coating_tEPfS2_S2_S2_S2_S2_S2_PhS2_S2_S2_PNS_18Stage3TelemetryDevE
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 30 registers, used 0 barriers, 456 bytes cmem[0]
+ptxas info    : Compile time = 3.427 ms
+ptxas info    : Compiling entry function '_ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae25k_solve_cbf_qp_standaloneEPKfS2_S2_S2_S2_iPfPj' for 'sm_89'
+ptxas info    : Function properties for _ZN7writein46_GLOBAL__N__aeaa0a80_13_stage3_cbf_cu_0fc1b3ae25k_solve_cbf_qp_standaloneEPKfS2_S2_S2_S2_iPfPj
+    0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
+ptxas info    : Used 72 registers, used 1 barriers, 22472 bytes smem, 416 bytes cmem[0], 32 bytes cmem[2]
+ptxas info    : Compile time = 549.852 ms
+[13/19] Linking CXX shared library lib/libwritein_core.so
+[14/19] Linking CXX executable bin/test_electrochem
+[15/19] Linking CXX executable bin/bench_rt
+[16/19] Linking CXX executable bin/test_plant_seizure
+[17/19] Linking CXX executable bin/test_stage1_causality
+[18/19] Linking CXX executable bin/replay_real
+[19/19] Linking CUDA executable bin/test_cbf_qp
+

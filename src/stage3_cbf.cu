@@ -15,11 +15,14 @@
 //   - Compiled with strict IEEE-754 (--ftz=false --prec-div=true --prec-sqrt=true).
 
 #include "writein/stage3_cbf.cuh"
+#include "writein/k_est_ieee.cuh"
 
 #include <cuda_runtime.h>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 
 namespace writein {
@@ -58,8 +61,18 @@ constexpr float kBioheatTauPerfS      = 2.0f;      // Local arteriolar perfusion
 constexpr float kBioheatDiffPerS      = 0.08f;     // Lateral zone-to-zone thermal diffusion (1/s)
 constexpr float kBioheatGammaKPerJ    = 485.0f;    // Conservative thermal gain (K / J, 1.10x plant 440)
 constexpr float kAsicPowerPerZoneW    = 0.000090f; // 0.090 mW/zone nominal baseline ASIC power
-constexpr float kThermistorMarginC    = 0.03f;     // Conservative additive offset on noisy thermistor reading (deg C)
 constexpr float kNoTempSensorSentinel = -1.0e9f;
+
+// Zero-ABI ablation toggles (read once in Stage3SafetyShield::init(), default 0)
+std::atomic<int32_t> g_abl_no_s3_k_est{0};
+std::atomic<int32_t> g_abl_no_s3_storm_guard{0};
+std::atomic<int32_t> g_abl_no_s3_cliff_damper{0};
+
+int32_t read_s3_env_flag_01(const char* name) {
+    const char* v = std::getenv(name);
+    if (v == nullptr || v[0] == '\0' || v[0] == '0') return 0;
+    return 1;
+}
 
 // Stage 2 cortical adaptation coupling (matches stage2_mpc.cu kGammaAdapt = 4.0 Hz)
 constexpr float kGammaAdapt           = 4.0f;
@@ -68,7 +81,7 @@ constexpr float kGammaAdapt           = 4.0f;
 constexpr float kCbfLocalModePriorHzPerUA = 0.050f;
 constexpr float kCbfAdjModePriorHzPerUA   = 0.008f;
 
-// Bounded-WCET QP solver budgets (worst-case GPU <= 1.08 ms, total <= 1.93 ms < 2.0 ms hard deadline)
+// Bounded-WCET QP solver budgets (Warp-0 register polish; cold 120+72 WCET measured in bench_rt)
 constexpr int kQpMaxFistaIters        = 120;
 constexpr int kQpMaxPolishSweeps      = 72;
 constexpr int kQpPowerIters           = 8;
@@ -99,31 +112,18 @@ __device__ __forceinline__ float coating_ocp_V(wi_coating_t coating) {
 }
 
 __device__ __forceinline__ bool is_finite_f32(float v) {
-    return ((__float_as_uint(v) & 0x7F800000u) != 0x7F800000u);
+    return detail_ieee::is_finite_f32_ieee(v);
 }
 
 __device__ __forceinline__ bool is_finite_f64(double v) {
     return ((static_cast<uint64_t>(__double_as_longlong(v)) & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL);
 }
 
-// Strict IEEE-754 slow extracellular-K+ proxy step (no expf/powf; __fdiv_rn + mul/add only).
-// Wall-clock kDtSec = 0.0005 s makes accumulation automatically TDM-invariant.
-__device__ __forceinline__ float step_k_est_ieee(
-    float k_prev,
-    float r0, float r1, float r2, float r3,
-    float r_ceil_cfg
-) {
-    const float r_mean_z = 0.25f * (r0 + r1 + r2 + r3);
-    const float r_max_z  = fmaxf(fmaxf(r0, r1), fmaxf(r2, r3));
-    const float r_z_eff  = 0.50f * r_mean_z + 0.50f * r_max_z;
-    const float r_k0     = fmaxf(r_ceil_cfg + 6.0f, 1.0f);
-    const float r_norm   = __fdiv_rn(r_z_eff, r_k0);
-    const float r2_v     = r_norm * r_norm;
-    const float r4_v     = r2_v * r2_v;
-    const float j_in     = __fdiv_rn(4.5f * r4_v, 1.0f + r4_v);
-    const float j_out    = __fdiv_rn(2.6f * k_prev, 0.25f + k_prev) + __fdiv_rn(k_prev, 1.50f);
-    return fminf(fmaxf(k_prev + kDtSec * (j_in - j_out), 0.0f), 2.5f);
-}
+using detail_ieee::kThermistorMarginC;
+using detail_ieee::step_k_est_ieee;
+using detail_ieee::fuse_thermistor_ewma_ieee;
+using detail_ieee::step_sigma_prev_zap_ieee;
+using detail_ieee::step_sigma_prev_passive_ieee;
 
 __device__ __forceinline__ float warp_reduce_sum(float v) {
     v += __shfl_down_sync(0xffffffffu, v, 16);
@@ -131,6 +131,24 @@ __device__ __forceinline__ float warp_reduce_sum(float v) {
     v += __shfl_down_sync(0xffffffffu, v, 4);
     v += __shfl_down_sync(0xffffffffu, v, 2);
     v += __shfl_down_sync(0xffffffffu, v, 1);
+    return v;
+}
+
+__device__ __forceinline__ float warp_allreduce_sum(float v) {
+    v += __shfl_xor_sync(0xffffffffu, v, 16);
+    v += __shfl_xor_sync(0xffffffffu, v, 8);
+    v += __shfl_xor_sync(0xffffffffu, v, 4);
+    v += __shfl_xor_sync(0xffffffffu, v, 2);
+    v += __shfl_xor_sync(0xffffffffu, v, 1);
+    return v;
+}
+
+__device__ __forceinline__ float warp_allreduce_min(float v) {
+    v = fminf(v, __shfl_xor_sync(0xffffffffu, v, 16));
+    v = fminf(v, __shfl_xor_sync(0xffffffffu, v, 8));
+    v = fminf(v, __shfl_xor_sync(0xffffffffu, v, 4));
+    v = fminf(v, __shfl_xor_sync(0xffffffffu, v, 2));
+    v = fminf(v, __shfl_xor_sync(0xffffffffu, v, 1));
     return v;
 }
 
@@ -149,15 +167,6 @@ __device__ __forceinline__ float warp_reduce_max(float v) {
     v = fmaxf(v, __shfl_down_sync(0xffffffffu, v, 4));
     v = fmaxf(v, __shfl_down_sync(0xffffffffu, v, 2));
     v = fmaxf(v, __shfl_down_sync(0xffffffffu, v, 1));
-    return v;
-}
-
-__device__ __forceinline__ float warp_reduce_min(float v) {
-    v = fminf(v, __shfl_down_sync(0xffffffffu, v, 16));
-    v = fminf(v, __shfl_down_sync(0xffffffffu, v, 8));
-    v = fminf(v, __shfl_down_sync(0xffffffffu, v, 4));
-    v = fminf(v, __shfl_down_sync(0xffffffffu, v, 2));
-    v = fminf(v, __shfl_down_sync(0xffffffffu, v, 1));
     return v;
 }
 
@@ -287,12 +296,15 @@ struct QpSharedMem {
     uint32_t overflow_fault;
     int32_t alpha_bits;
     int32_t qp_iters_used;
+    int32_t polish_int_cnt;
+    int32_t polish_gen_cnt;
     uint32_t warm_nonzero;
 };
 
 struct Stage3AuxSharedMem {
     float temp[WI_N_HEAT_ZONES];
     float k_est[WI_N_HEAT_ZONES];
+    float zone_rearm[WI_N_HEAT_ZONES];
     float temp_sense[WI_N_HEAT_ZONES];
     float p_zone[WI_N_HEAT_ZONES];
     float modes[WI_N_MODES];
@@ -303,9 +315,9 @@ struct Stage3AuxSharedMem {
     float sync[WI_N_HEAT_ZONES];
     float warp[8];
     uint32_t warp_u[8];
+    float sigma_prev;
     uint32_t flags_acc;
     uint32_t global_nonfinite;
-    int32_t n_infeas;
 };
 
 // ============================================================================
@@ -711,188 +723,242 @@ __device__ void solve_cbf_qp_block256(
         __syncthreads();
     }
 
-    // Step 3d: Exact 1D Piecewise-Linear Dual Coordinate Maximization Polish
+    // Step 3d: Exact 1D Piecewise-Linear Dual Coordinate Maximization Polish (Warp-0 Register Resident)
     // Runs only if FISTA hit kQpMaxFistaIters without KKT early exit; bounded to kQpMaxPolishSweeps = 72.
+    // Executes exclusively inside Warp 0 with u/v/umin/umax held in registers (4 floats/lane x 32 lanes)
+    // and warp-shuffle reductions/broadcasts (ZERO __syncthreads() inside the 72-sweep polish loop).
+    if (tid == 0) {
+        sm.polish_int_cnt = 0;
+        sm.polish_gen_cnt = 0;
+    }
     if (sm.converged == 0u) {
-        if (tid < WI_N_STIM_ACTIVE) {
-            float g = 0.0f;
-            for (int k = 0; k < n_constr; ++k) {
-                g = fmaf(sm.lam[k], sm.Gn[k][tid], g);
+        if (warp == 0) {
+            // Precompute per-row tolerances & inverse complementarity denom once
+            // (eliminates 4,896+ __fdiv_rn calls across 72 sweeps x 17 rows).
+            // Reuse sm.v_work[0..16] = Gn*unom and sm.v_work[32..48] = 1/gram[k][k]
+            // for the exact box-interior dual active-set fast path (zero extra smem).
+            if (lane < n_constr) {
+                const float rn_k = sm.row_norm[lane];
+                const float rn_d = fmaxf(rn_k, 1.0f);
+                sm.row_kkt_err[lane]     = fminf(1.0e-6f, __fdiv_rn(5.0e-6f, rn_d)); // grad_tol[k]
+                sm.row_viol_err[lane]    = fmaxf(1.0e-6f, 2.0e-6f * (1.0f + fabsf(sm.hn_solve[lane]))); // phi_tol[k]
+                sm.restart_contrib[lane] = (rn_k > 1.0e-8f)
+                    ? __fdiv_rn(1.0f, rn_k * (1.0f + fabsf(sm.hn[lane])))
+                    : 0.0f; // inv_rn_comp[k]
+                sm.v_work[32 + lane]     = sm.gram[lane][lane]; // exact gkk for __fdiv_rn in interior path
             }
-            float v = sm.unom[tid] - g;
-            sm.v_work[tid] = v;
-            sm.u[tid]      = fminf(fmaxf(v, sm.umin[tid]), sm.umax[tid]);
-        }
-        __syncthreads();
+            __syncwarp();
+            const float umin0 = sm.umin[lane];
+            const float umin1 = sm.umin[lane + 32];
+            const float umin2 = sm.umin[lane + 64];
+            const float umin3 = sm.umin[lane + 96];
+            const float umax0 = sm.umax[lane];
+            const float umax1 = sm.umax[lane + 32];
+            const float umax2 = sm.umax[lane + 64];
+            const float umax3 = sm.umax[lane + 96];
 
-        for (int sw = 0; sw < kQpMaxPolishSweeps; ++sw) {
-            if (tid == 0) {
-                sm.restart_contrib[2] = 0.0f; // sweep_moved flag
-            }
-            __syncthreads();
-
+            float gs0 = 0.0f, gs1 = 0.0f, gs2 = 0.0f, gs3 = 0.0f;
             for (int k = 0; k < n_constr; ++k) {
-                if (!sm.row_active[k]) continue;
+                const float lk = sm.lam[k];
+                gs0 = fmaf(lk, sm.Gn[k][lane],      gs0);
+                gs1 = fmaf(lk, sm.Gn[k][lane + 32], gs1);
+                gs2 = fmaf(lk, sm.Gn[k][lane + 64], gs2);
+                gs3 = fmaf(lk, sm.Gn[k][lane + 96], gs3);
+            }
+            float v0 = sm.unom[lane]      - gs0;
+            float v1 = sm.unom[lane + 32] - gs1;
+            float v2 = sm.unom[lane + 64] - gs2;
+            float v3 = sm.unom[lane + 96] - gs3;
+            float u0 = fminf(fmaxf(v0, umin0), umax0);
+            float u1 = fminf(fmaxf(v1, umin1), umax1);
+            float u2 = fminf(fmaxf(v2, umin2), umax2);
+            float u3 = fminf(fmaxf(v3, umin3), umax3);
 
-                const float gkj = (tid < WI_N_STIM_ACTIVE) ? sm.Gn[k][tid] : 0.0f;
-
-                // Pass 0: evaluate phi(0), exact right-hand active slope S+(0) (strictly excluding
-                // already upper/lower saturated coordinates waiting to enter), and nearest entry distance.
-                float prod   = 0.0f;
-                float pot_g2 = 0.0f;
-                float de_j   = 1.0e30f;
-                if (tid < WI_N_STIM_ACTIVE) {
-                    const float umin_j = sm.umin[tid];
-                    const float umax_j = sm.umax[tid];
-                    const float vt_j   = sm.v_work[tid];
-                    prod = gkj * sm.u[tid];
-                    if (umax_j > umin_j) {
-                        if (gkj > 0.0f) {
-                            if (vt_j > umin_j && vt_j <= umax_j) {
-                                pot_g2 = gkj * gkj;
-                            } else if (vt_j > umax_j) {
-                                de_j = __fdiv_rn(vt_j - umax_j, gkj);
-                            }
-                        } else if (gkj < 0.0f) {
-                            if (vt_j >= umin_j && vt_j < umax_j) {
-                                pot_g2 = gkj * gkj;
-                            } else if (vt_j < umin_j) {
-                                de_j = __fdiv_rn(vt_j - umin_j, gkj);
-                            }
-                        }
+            auto accum_slope = [](float gkj, float vt_j, float lo_j, float hi_j, float& s_acc) {
+                if (hi_j > lo_j) {
+                    if ((gkj > 0.0f && vt_j > lo_j && vt_j <= hi_j) ||
+                        (gkj < 0.0f && vt_j >= lo_j && vt_j < hi_j)) {
+                        s_acc += gkj * gkj;
                     }
                 }
-                float wsum = warp_reduce_sum(prod);
-                float ssum = warp_reduce_sum(pot_g2);
-                float dmin = warp_reduce_min(de_j);
-                if (lane == 0 && warp < 4) {
-                    sm.warp_buf[warp]     = wsum;
-                    sm.warp_buf[warp + 4] = ssum;
-                    sm.row_kkt_err[warp]  = dmin;
-                }
-                __syncthreads();
-
-                float lam_old = 0.0f;
-                float d_max   = 0.0f;
-                float grad0   = 0.0f;
-                float lo      = 0.0f;
-                float hi      = 0.0f;
-                float f_lo    = 0.0f;
-                float f_hi    = 0.0f;
-                int   have_hi = 0;
-                if (tid == 0) {
-                    const float dot    = sm.warp_buf[0] + sm.warp_buf[1] + sm.warp_buf[2] + sm.warp_buf[3];
-                    const float slope0 = sm.warp_buf[4] + sm.warp_buf[5] + sm.warp_buf[6] + sm.warp_buf[7];
-                    const float d_ent0 = fminf(fminf(sm.row_kkt_err[0], sm.row_kkt_err[1]),
-                                               fminf(sm.row_kkt_err[2], sm.row_kkt_err[3]));
-
-                    grad0   = dot - sm.hn_solve[k];
-                    lam_old = sm.lam[k];
-                    d_max   = fmaxf(0.0f, 1.0e6f - lam_old);
-
-                    const float grad_tol = fminf(1.0e-6f, __fdiv_rn(5.0e-6f, fmaxf(sm.row_norm[k], 1.0f)));
-                    const bool can_move_up = (slope0 > 1.0e-10f) || (d_ent0 < 1.0e29f);
-                    int branch = 0;
-                    if (grad0 > grad_tol && can_move_up && d_max > 0.0f) {
-                        branch  = 1;
-                        lo      = 0.0f;
-                        f_lo    = grad0;
-                        hi      = d_max;
-                        f_hi    = 0.0f;
-                        have_hi = 0;
-                        float d_init = 0.0f;
-                        if (slope0 > 1.0e-10f) {
-                            d_init = fminf(d_max, __fdiv_rn(grad0, slope0));
-                        } else {
-                            // Flat plateau: jump directly to nearest entering breakpoint
-                            d_init = fminf(d_max, d_ent0 * (1.0f + 1.0e-6f) + 1.0e-7f);
-                        }
-                        sm.polish_delta       = d_init;
-                        sm.restart_contrib[1] = 1.0f;
-                    } else if (grad0 < -grad_tol && lam_old > 0.0f) {
-                        branch = 2;
-                        sm.polish_delta       = -lam_old; // test exact drop to lam[k] == 0 first
-                        sm.restart_contrib[1] = 0.0f;
-                    } else {
-                        sm.polish_delta       = 0.0f;
-                        sm.restart_contrib[1] = 0.0f;
+            };
+            auto accum_ent = [](float gkj, float vt_j, float lo_j, float hi_j, float& de_min) {
+                if (hi_j > lo_j) {
+                    if (gkj > 0.0f && vt_j > hi_j) {
+                        de_min = fminf(de_min, __fdiv_rn(vt_j - hi_j, gkj));
+                    } else if (gkj < 0.0f && vt_j < lo_j) {
+                        de_min = fminf(de_min, __fdiv_rn(vt_j - lo_j, gkj));
                     }
-                    sm.restart_contrib[0] = static_cast<float>(branch);
                 }
-                __syncthreads();
+            };
 
-                const int branch = static_cast<int>(sm.restart_contrib[0]);
-                if (branch == 0) continue;
+            for (int sw = 0; sw < kQpMaxPolishSweeps; ++sw) {
+                int sweep_moved = 0;
 
-                const float phi_tol = fminf(1.0e-7f, __fdiv_rn(1.0e-6f, fmaxf(sm.row_norm[k], 1.0f)));
+                for (int k = 0; k < n_constr; ++k) {
+                    if (!sm.row_active[k]) continue;
 
-                if (branch == 1) {
-                    // Upward exact 1D maximization with safeguarded Newton / plateau jump / bisection
-                    for (int it = 0; it < 6; ++it) {
-                        if (sm.restart_contrib[1] == 0.0f) break;
-                        const float d_cur = sm.polish_delta;
-                        float p_t  = 0.0f;
-                        float s_t  = 0.0f;
-                        float de_t = 1.0e30f;
-                        if (tid < WI_N_STIM_ACTIVE) {
-                            const float umin_j = sm.umin[tid];
-                            const float umax_j = sm.umax[tid];
-                            const float vt_j   = fmaf(-d_cur, gkj, sm.v_work[tid]);
-                            const float u_t    = fminf(fmaxf(vt_j, umin_j), umax_j);
-                            p_t = gkj * u_t;
-                            if (umax_j > umin_j) {
-                                if (gkj > 0.0f) {
-                                    if (vt_j > umin_j && vt_j <= umax_j) {
-                                        s_t = gkj * gkj;
-                                    } else if (vt_j > umax_j) {
-                                        de_t = __fdiv_rn(vt_j - umax_j, gkj);
+                    const float g0 = sm.Gn[k][lane];
+                    const float g1 = sm.Gn[k][lane + 32];
+                    const float g2 = sm.Gn[k][lane + 64];
+                    const float g3 = sm.Gn[k][lane + 96];
+
+                    // Exact box-interior active-set fast path: when all 128 coordinates satisfy
+                    // umin < v < umax both before and after the closed-form coordinate step,
+                    // u(lam) == v(lam) and the 1D dual coordinate optimum is exact (zero inner loops).
+                    // Computes gr = Gn[k]*v - hn_solve[k] directly and divides via __fdiv_rn(gr, gkk)
+                    // to avoid FP32 Gram cancellation drift.
+                    const bool lane_int = (v0 > umin0 && v0 < umax0) &&
+                                          (v1 > umin1 && v1 < umax1) &&
+                                          (v2 > umin2 && v2 < umax2) &&
+                                          (v3 > umin3 && v3 < umax3);
+                    if (__all_sync(0xffffffffu, lane_int) != 0) {
+                        const float gkk = sm.v_work[32 + k];
+                        if (gkk > 1.0e-10f) {
+                            const float prod_i = fmaf(g0, v0, fmaf(g1, v1, fmaf(g2, v2, g3 * v3)));
+                            const float gr     = warp_allreduce_sum(prod_i) - sm.hn_solve[k];
+                            const float l_old  = sm.lam[k];
+                            const float g_tol  = sm.row_kkt_err[k];
+                            if ((gr > g_tol && l_old < 1.0e6f) || (gr < -g_tol && l_old > 0.0f)) {
+                                const float lam_new_int = fminf(1.0e6f, fmaxf(0.0f, l_old + __fdiv_rn(gr, gkk)));
+                                const float d_try       = lam_new_int - l_old;
+                                if (fabsf(d_try) > 1.0e-9f) {
+                                    const float vt0 = fmaf(-d_try, g0, v0);
+                                    const float vt1 = fmaf(-d_try, g1, v1);
+                                    const float vt2 = fmaf(-d_try, g2, v2);
+                                    const float vt3 = fmaf(-d_try, g3, v3);
+                                    const bool trial_int = (vt0 > umin0 && vt0 < umax0) &&
+                                                           (vt1 > umin1 && vt1 < umax1) &&
+                                                           (vt2 > umin2 && vt2 < umax2) &&
+                                                           (vt3 > umin3 && vt3 < umax3);
+                                    if (__all_sync(0xffffffffu, trial_int) != 0) {
+                                        if (lane == 0) {
+                                            sm.lam[k] = lam_new_int;
+                                            ++sm.polish_int_cnt;
+                                        }
+                                        sweep_moved = 1;
+                                        v0 = vt0; v1 = vt1; v2 = vt2; v3 = vt3;
+                                        u0 = vt0; u1 = vt1; u2 = vt2; u3 = vt3;
+                                        continue;
                                     }
-                                } else if (gkj < 0.0f) {
-                                    if (vt_j >= umin_j && vt_j < umax_j) {
-                                        s_t = gkj * gkj;
-                                    } else if (vt_j < umin_j) {
-                                        de_t = __fdiv_rn(vt_j - umin_j, gkj);
-                                    }
+                                } else {
+                                    if (lane == 0) ++sm.polish_int_cnt;
+                                    continue;
                                 }
+                            } else {
+                                if (lane == 0) ++sm.polish_int_cnt;
+                                continue;
                             }
                         }
-                        float wp = warp_reduce_sum(p_t);
-                        float ws = warp_reduce_sum(s_t);
-                        float wd = warp_reduce_min(de_t);
-                        if (lane == 0 && warp < 4) {
-                            sm.warp_buf[warp]     = wp;
-                            sm.warp_buf[warp + 4] = ws;
-                            sm.row_kkt_err[warp]  = wd;
-                        }
-                        __syncthreads();
+                    }
+                    if (lane == 0) ++sm.polish_gen_cnt;
 
-                        if (tid == 0) {
-                            const float phi   = (sm.warp_buf[0] + sm.warp_buf[1] + sm.warp_buf[2] + sm.warp_buf[3]) - sm.hn_solve[k];
-                            const float slope = sm.warp_buf[4] + sm.warp_buf[5] + sm.warp_buf[6] + sm.warp_buf[7];
-                            const float d_ent = fminf(fminf(sm.row_kkt_err[0], sm.row_kkt_err[1]),
-                                                      fminf(sm.row_kkt_err[2], sm.row_kkt_err[3]));
+                    // Pass 0: phi(0), right-hand active slope S+(0); compute d_ent0 LAZILY only if slope0 <= 1e-10
+                    float prod = fmaf(g0, u0, fmaf(g1, u1, fmaf(g2, u2, g3 * u3)));
+                    float pot_g2 = 0.0f;
+                    accum_slope(g0, v0, umin0, umax0, pot_g2);
+                    accum_slope(g1, v1, umin1, umax1, pot_g2);
+                    accum_slope(g2, v2, umin2, umax2, pot_g2);
+                    accum_slope(g3, v3, umin3, umax3, pot_g2);
+
+                    const float dot    = warp_allreduce_sum(prod);
+                    const float slope0 = warp_allreduce_sum(pot_g2);
+                    float d_ent0 = 1.0e30f;
+                    if (slope0 <= 1.0e-10f) {
+                        accum_ent(g0, v0, umin0, umax0, d_ent0);
+                        accum_ent(g1, v1, umin1, umax1, d_ent0);
+                        accum_ent(g2, v2, umin2, umax2, d_ent0);
+                        accum_ent(g3, v3, umin3, umax3, d_ent0);
+                        d_ent0 = warp_allreduce_min(d_ent0);
+                    }
+
+                    const float hn_sk    = sm.hn_solve[k];
+                    const float grad_tol = sm.row_kkt_err[k];
+                    const float phi_tol  = sm.row_viol_err[k];
+                    const float grad0    = dot - hn_sk;
+                    const float lam_old  = sm.lam[k];
+                    const float d_max    = fmaxf(0.0f, 1.0e6f - lam_old);
+
+                    const bool  can_move_up = (slope0 > 1.0e-10f) || (d_ent0 < 1.0e29f);
+                    int   branch      = 0;
+                    float lo          = 0.0f;
+                    float hi          = 0.0f;
+                    float f_lo        = 0.0f;
+                    float f_hi        = 0.0f;
+                    int   have_hi     = 0;
+                    float d_cur       = 0.0f;
+                    int   active_flag = 0;
+
+                    if (grad0 > grad_tol && can_move_up && d_max > 0.0f) {
+                        branch      = 1;
+                        lo          = 0.0f;
+                        f_lo        = grad0;
+                        hi          = d_max;
+                        f_hi        = 0.0f;
+                        have_hi     = 0;
+                        d_cur       = (slope0 > 1.0e-10f)
+                            ? fminf(d_max, __fdiv_rn(grad0, slope0))
+                            : fminf(d_max, d_ent0 * (1.0f + 1.0e-6f) + 1.0e-7f);
+                        active_flag = 1;
+                    } else if (grad0 < -grad_tol && lam_old > 0.0f) {
+                        branch      = 2;
+                        d_cur       = -lam_old;
+                        active_flag = 0;
+                    } else {
+                        continue;
+                    }
+
+                    if (branch == 1) {
+                        for (int it = 0; it < 4 && active_flag != 0; ++it) {
+                            const float vt0 = fmaf(-d_cur, g0, v0);
+                            const float vt1 = fmaf(-d_cur, g1, v1);
+                            const float vt2 = fmaf(-d_cur, g2, v2);
+                            const float vt3 = fmaf(-d_cur, g3, v3);
+                            const float p_t = fmaf(g0, fminf(fmaxf(vt0, umin0), umax0),
+                                              fmaf(g1, fminf(fmaxf(vt1, umin1), umax1),
+                                              fmaf(g2, fminf(fmaxf(vt2, umin2), umax2),
+                                                   g3 * fminf(fmaxf(vt3, umin3), umax3))));
+                            float s_t = 0.0f;
+                            accum_slope(g0, vt0, umin0, umax0, s_t);
+                            accum_slope(g1, vt1, umin1, umax1, s_t);
+                            accum_slope(g2, vt2, umin2, umax2, s_t);
+                            accum_slope(g3, vt3, umin3, umax3, s_t);
+
+                            const float phi   = warp_allreduce_sum(p_t) - hn_sk;
+                            const float slope = warp_allreduce_sum(s_t);
+
+                            // Strictly lazy exact entering breakpoint: skip de_t division & 3rd warp reduction
+                            // whenever slope > 1.0e-10f.
+                            float d_ent = 1.0e30f;
+                            if (phi > phi_tol && slope <= 1.0e-10f) {
+                                accum_ent(g0, vt0, umin0, umax0, d_ent);
+                                accum_ent(g1, vt1, umin1, umax1, d_ent);
+                                accum_ent(g2, vt2, umin2, umax2, d_ent);
+                                accum_ent(g3, vt3, umin3, umax3, d_ent);
+                                d_ent = warp_allreduce_min(d_ent);
+                            }
 
                             if (fabsf(phi) <= phi_tol) {
-                                sm.restart_contrib[1] = 0.0f;
+                                active_flag = 0;
                             } else if (phi > 0.0f) {
                                 lo   = d_cur;
                                 f_lo = phi;
                                 if (d_cur >= d_max || (slope <= 1.0e-10f && d_ent >= 1.0e29f)) {
-                                    sm.restart_contrib[1] = 0.0f;
-                                } else if (it == 5 || (have_hi != 0 && (hi - lo) <= 1.0e-9f)) {
+                                    active_flag = 0;
+                                } else if (it == 3 || (have_hi != 0 && (hi - lo) <= 1.0e-9f)) {
                                     if (have_hi != 0 && (f_lo - f_hi) > 1.0e-12f) {
                                         float d_end = lo + __fdiv_rn(f_lo, f_lo - f_hi) * (hi - lo);
-                                        sm.polish_delta = fminf(fmaxf(d_end, lo), hi);
+                                        d_cur = fminf(fmaxf(d_end, lo), hi);
                                     } else if (have_hi == 0 && slope > 1.0e-10f) {
-                                        float d_step = fminf(__fdiv_rn(phi, slope), d_ent);
-                                        sm.polish_delta = fminf(d_max, d_cur + d_step);
+                                        float d_step = __fdiv_rn(phi, slope);
+                                        d_cur = fminf(d_max, d_cur + d_step);
                                     }
-                                    sm.restart_contrib[1] = 0.0f;
+                                    active_flag = 0;
                                 } else {
                                     float d_next = d_cur;
                                     if (have_hi != 0) {
                                         d_next = 0.5f * (lo + hi);
-                                        if (it != 3) {
+                                        if (it != 2) {
                                             if (slope > 1.0e-10f) {
                                                 float d_newt = d_cur + __fdiv_rn(phi, slope);
                                                 if (d_newt > lo && d_newt < hi) d_next = d_newt;
@@ -902,36 +968,31 @@ __device__ void solve_cbf_qp_block256(
                                             }
                                         }
                                     } else {
-                                        if (slope > 1.0e-10f) {
-                                            d_next = fminf(d_max, d_cur + __fdiv_rn(phi, slope));
-                                        } else {
-                                            d_next = fminf(d_max, d_cur + d_ent * (1.0f + 1.0e-6f) + 1.0e-7f);
-                                        }
+                                        d_next = (slope > 1.0e-10f)
+                                            ? fminf(d_max, d_cur + __fdiv_rn(phi, slope))
+                                            : fminf(d_max, d_cur + d_ent * (1.0f + 1.0e-6f) + 1.0e-7f);
                                     }
-                                    sm.polish_delta = d_next;
                                     if (fabsf(d_next - d_cur) <= 1.0e-9f) {
-                                        sm.restart_contrib[1] = 0.0f;
+                                        active_flag = 0;
                                     }
+                                    d_cur = d_next;
                                 }
                             } else {
-                                // phi < -phi_tol: overshot root due to coordinates entering box; bracket [lo, hi]
                                 hi      = d_cur;
                                 f_hi    = phi;
                                 have_hi = 1;
-                                if (it == 5 || (hi - lo) <= 1.0e-9f) {
+                                if (it == 3 || (hi - lo) <= 1.0e-9f) {
                                     float d_end = ((f_lo - f_hi) > 1.0e-12f)
                                         ? (lo + __fdiv_rn(f_lo, f_lo - f_hi) * (hi - lo))
                                         : (0.5f * (lo + hi));
-                                    sm.polish_delta       = fminf(fmaxf(d_end, lo), hi);
-                                    sm.restart_contrib[1] = 0.0f;
+                                    d_cur       = fminf(fmaxf(d_end, lo), hi);
+                                    active_flag = 0;
                                 } else {
                                     float d_next = 0.5f * (lo + hi);
-                                    if (it != 3) {
+                                    if (it != 2) {
                                         if (slope > 1.0e-10f) {
                                             float d_newt = d_cur + __fdiv_rn(phi, slope);
-                                            if (d_newt > lo && d_newt < hi) {
-                                                d_next = d_newt;
-                                            }
+                                            if (d_newt > lo && d_newt < hi) d_next = d_newt;
                                         } else if ((f_lo - f_hi) > 1.0e-12f) {
                                             float d_sec = lo + __fdiv_rn(f_lo, f_lo - f_hi) * (hi - lo);
                                             if (d_sec > lo + 0.05f * (hi - lo) && d_sec < hi - 0.05f * (hi - lo)) {
@@ -939,96 +1000,70 @@ __device__ void solve_cbf_qp_block256(
                                             }
                                         }
                                     }
-                                    sm.polish_delta = d_next;
+                                    d_cur = d_next;
                                 }
                             }
                         }
-                        __syncthreads();
-                    }
-                } else {
-                    // Downward exact 1D maximization (grad < 0 && lam[k] > 0):
-                    // Test d_lo = -lam[k] for exact drop to 0; else 7-iter safeguarded Newton-bisection
-                    const float d_lo_b = sm.polish_delta;
-                    float p_lo = 0.0f;
-                    if (tid < WI_N_STIM_ACTIVE) {
-                        const float vt_j = fmaf(-d_lo_b, gkj, sm.v_work[tid]);
-                        const float u_t  = fminf(fmaxf(vt_j, sm.umin[tid]), sm.umax[tid]);
-                        p_lo = gkj * u_t;
-                    }
-                    float wlo = warp_reduce_sum(p_lo);
-                    if (lane == 0 && warp < 4) {
-                        sm.warp_buf[warp] = wlo;
-                    }
-                    __syncthreads();
-
-                    if (tid == 0) {
-                        const float phi_lo = (sm.warp_buf[0] + sm.warp_buf[1] + sm.warp_buf[2] + sm.warp_buf[3]) - sm.hn_solve[k];
+                    } else {
+                        const float d_lo_b = d_cur; // -lam_old
+                        const float p_lo = fmaf(g0, fminf(fmaxf(fmaf(-d_lo_b, g0, v0), umin0), umax0),
+                                           fmaf(g1, fminf(fmaxf(fmaf(-d_lo_b, g1, v1), umin1), umax1),
+                                           fmaf(g2, fminf(fmaxf(fmaf(-d_lo_b, g2, v2), umin2), umax2),
+                                                g3 * fminf(fmaxf(fmaf(-d_lo_b, g3, v3), umin3), umax3))));
+                        const float phi_lo = warp_allreduce_sum(p_lo) - hn_sk;
                         if (phi_lo <= 0.0f) {
-                            sm.polish_delta       = d_lo_b; // exact drop to lam[k] == 0
-                            sm.restart_contrib[1] = 0.0f;
+                            d_cur       = d_lo_b;
+                            active_flag = 0;
                         } else {
                             lo   = d_lo_b;
                             hi   = 0.0f;
-                            f_lo = phi_lo; // > 0
-                            f_hi = grad0;  // < 0
+                            f_lo = phi_lo;
+                            f_hi = grad0;
                             float d_try = lo + __fdiv_rn(f_lo, f_lo - f_hi) * (hi - lo);
-                            sm.polish_delta       = fminf(fmaxf(d_try, lo), hi);
-                            sm.restart_contrib[1] = 1.0f;
+                            d_cur       = fminf(fmaxf(d_try, lo), hi);
+                            active_flag = 1;
                         }
-                    }
-                    __syncthreads();
 
-                    for (int it = 0; it < 7; ++it) {
-                        if (sm.restart_contrib[1] == 0.0f) break;
-                        const float d_try = sm.polish_delta;
-                        float p_m = 0.0f;
-                        float s_m = 0.0f;
-                        if (tid < WI_N_STIM_ACTIVE) {
-                            const float umin_j = sm.umin[tid];
-                            const float umax_j = sm.umax[tid];
-                            const float vt_j   = fmaf(-d_try, gkj, sm.v_work[tid]);
-                            const float u_t    = fminf(fmaxf(vt_j, umin_j), umax_j);
-                            p_m = gkj * u_t;
-                            if (umax_j > umin_j && vt_j > umin_j && vt_j < umax_j) {
-                                s_m = gkj * gkj;
-                            }
-                        }
-                        float wp = warp_reduce_sum(p_m);
-                        float ws = warp_reduce_sum(s_m);
-                        if (lane == 0 && warp < 4) {
-                            sm.warp_buf[warp]     = wp;
-                            sm.warp_buf[warp + 4] = ws;
-                        }
-                        __syncthreads();
+                        for (int it = 0; it < 4 && active_flag != 0; ++it) {
+                            const float vt0 = fmaf(-d_cur, g0, v0);
+                            const float vt1 = fmaf(-d_cur, g1, v1);
+                            const float vt2 = fmaf(-d_cur, g2, v2);
+                            const float vt3 = fmaf(-d_cur, g3, v3);
+                            const float p_m = fmaf(g0, fminf(fmaxf(vt0, umin0), umax0),
+                                              fmaf(g1, fminf(fmaxf(vt1, umin1), umax1),
+                                              fmaf(g2, fminf(fmaxf(vt2, umin2), umax2),
+                                                   g3 * fminf(fmaxf(vt3, umin3), umax3))));
+                            float s_m = 0.0f;
+                            if (umax0 > umin0 && vt0 > umin0 && vt0 < umax0) s_m += g0 * g0;
+                            if (umax1 > umin1 && vt1 > umin1 && vt1 < umax1) s_m += g1 * g1;
+                            if (umax2 > umin2 && vt2 > umin2 && vt2 < umax2) s_m += g2 * g2;
+                            if (umax3 > umin3 && vt3 > umin3 && vt3 < umax3) s_m += g3 * g3;
 
-                        if (tid == 0) {
-                            const float f_mid = (sm.warp_buf[0] + sm.warp_buf[1] + sm.warp_buf[2] + sm.warp_buf[3]) - sm.hn_solve[k];
-                            const float s_mid = sm.warp_buf[4] + sm.warp_buf[5] + sm.warp_buf[6] + sm.warp_buf[7];
+                            const float f_mid = warp_allreduce_sum(p_m) - hn_sk;
+                            const float s_mid = warp_allreduce_sum(s_m);
+
                             if (fabsf(f_mid) <= phi_tol) {
-                                sm.polish_delta       = d_try;
-                                sm.restart_contrib[1] = 0.0f;
+                                active_flag = 0;
                             } else {
                                 if (f_mid > 0.0f) {
-                                    lo   = d_try;
+                                    lo   = d_cur;
                                     f_lo = f_mid;
                                 } else {
-                                    hi   = d_try;
+                                    hi   = d_cur;
                                     f_hi = f_mid;
                                 }
-                                if (it == 6 || (hi - lo) <= 1.0e-9f) {
+                                if (it == 3 || (hi - lo) <= 1.0e-9f) {
                                     float d_end = ((f_lo - f_hi) > 1.0e-12f)
                                         ? (lo + __fdiv_rn(f_lo, f_lo - f_hi) * (hi - lo))
                                         : (0.5f * (lo + hi));
-                                    sm.polish_delta       = fminf(fmaxf(d_end, lo), hi);
-                                    sm.restart_contrib[1] = 0.0f;
+                                    d_cur       = fminf(fmaxf(d_end, lo), hi);
+                                    active_flag = 0;
                                 } else {
                                     float d_next = 0.5f * (lo + hi);
-                                    if (it != 3 && it != 5) {
+                                    if (it != 2) {
                                         if (s_mid > 1.0e-10f) {
-                                            float d_newt = d_try + __fdiv_rn(f_mid, s_mid);
-                                            if (d_newt > lo && d_newt < hi) {
-                                                d_next = d_newt;
-                                            }
+                                            float d_newt = d_cur + __fdiv_rn(f_mid, s_mid);
+                                            if (d_newt > lo && d_newt < hi) d_next = d_newt;
                                         } else if ((f_lo - f_hi) > 1.0e-12f) {
                                             float d_sec = lo + __fdiv_rn(f_lo, f_lo - f_hi) * (hi - lo);
                                             if (d_sec > lo + 0.05f * (hi - lo) && d_sec < hi - 0.05f * (hi - lo)) {
@@ -1036,83 +1071,104 @@ __device__ void solve_cbf_qp_block256(
                                             }
                                         }
                                     }
-                                    sm.polish_delta = d_next;
+                                    d_cur = d_next;
                                 }
                             }
                         }
-                        __syncthreads();
+                    }
+
+                    // Commit 1D dual coordinate update directly in registers
+                    const float lam_new  = fminf(1.0e6f, fmaxf(0.0f, lam_old + d_cur));
+                    const float d_commit = lam_new - lam_old;
+                    if (lane == 0) {
+                        sm.lam[k] = lam_new;
+                    }
+                    if (fabsf(d_commit) > 1.0e-9f) {
+                        sweep_moved = 1;
+                        v0 = fmaf(-d_commit, g0, v0);
+                        v1 = fmaf(-d_commit, g1, v1);
+                        v2 = fmaf(-d_commit, g2, v2);
+                        v3 = fmaf(-d_commit, g3, v3);
+                        u0 = fminf(fmaxf(v0, umin0), umax0);
+                        u1 = fminf(fmaxf(v1, umin1), umax1);
+                        u2 = fminf(fmaxf(v2, umin2), umax2);
+                        u3 = fminf(fmaxf(v3, umin3), umax3);
                     }
                 }
 
-                // Commit 1D dual coordinate update: lam[k] += d, v_work[j] -= d * gkj
-                if (tid == 0) {
-                    const float l_old = sm.lam[k];
-                    const float l_new = fminf(1.0e6f, fmaxf(0.0f, l_old + sm.polish_delta));
-                    const float d_c   = l_new - l_old;
-                    sm.lam[k]         = l_new;
-                    sm.polish_delta   = d_c;
-                    if (fabsf(d_c) > 1.0e-9f) {
-                        sm.restart_contrib[2] = 1.0f;
+                // Fast FP32 post-sweep early-exit check; gate expensive FP64 check on FP32 pass
+                // (Step 4 always performs full parallel FP64 verification across all 8 warps).
+                bool check_converged = false;
+                if (sweep_moved == 0) {
+                    if (lane == 0) {
+                        sm.qp_iters_used = kQpMaxFistaIters + sw + 1;
+                        sm.converged = 2u;
                     }
+                    break;
                 }
-                __syncthreads();
-
-                const float d_commit = sm.polish_delta;
-                if (fabsf(d_commit) > 1.0e-9f && tid < WI_N_STIM_ACTIVE) {
-                    const float v = fmaf(-d_commit, gkj, sm.v_work[tid]);
-                    sm.v_work[tid] = v;
-                    sm.u[tid]      = fminf(fmaxf(v, sm.umin[tid]), sm.umax[tid]);
-                }
-                __syncthreads();
-            }
-
-            // Post-sweep unnormalized max_k (G[k] . u - h[k]) in FP64 + complementary slackness
-            if (tid < n_constr) {
-                sm.row_viol_err[tid] = 0.0f;
-                sm.lam_new[tid]      = 0.0f;
-            }
-            __syncthreads();
-
-            for (int k = warp; k < n_constr; k += 8) {
-                double acc_u = 0.0;
-                acc_u += static_cast<double>(sm.G[k][lane])      * static_cast<double>(sm.u[lane]);
-                acc_u += static_cast<double>(sm.G[k][lane + 32]) * static_cast<double>(sm.u[lane + 32]);
-                acc_u += static_cast<double>(sm.G[k][lane + 64]) * static_cast<double>(sm.u[lane + 64]);
-                acc_u += static_cast<double>(sm.G[k][lane + 96]) * static_cast<double>(sm.u[lane + 96]);
-                double gu = warp_reduce_sum_d(acc_u);
-                if (lane == 0) {
-                    double viol = gu - static_cast<double>(sm.h[k]);
-                    sm.row_viol_err[k] = (viol > 0.0) ? static_cast<float>(viol) : 0.0f;
-                    float comp = 0.0f;
-                    if (sm.row_active[k] && sm.lam[k] > 1.0e-5f && viol < 0.0 && sm.row_norm[k] > 1.0e-8f) {
-                        float norm_slack = static_cast<float>(-viol / static_cast<double>(sm.row_norm[k]));
-                        comp = __fdiv_rn(norm_slack, 1.0f + fabsf(sm.hn[k]));
-                    }
-                    sm.lam_new[k] = comp;
-                }
-            }
-            __syncthreads();
-
-            if (tid == 0) {
-                float max_post_viol = 0.0f;
-                float max_post_comp = 0.0f;
+                bool fp32_pass = true;
                 for (int k = 0; k < n_constr; ++k) {
-                    if (sm.row_viol_err[k] > max_post_viol) max_post_viol = sm.row_viol_err[k];
-                    if (sm.lam_new[k]      > max_post_comp) max_post_comp = sm.lam_new[k];
+                    const float acc_f = fmaf(sm.G[k][lane],      u0,
+                                        fmaf(sm.G[k][lane + 32], u1,
+                                        fmaf(sm.G[k][lane + 64], u2,
+                                             sm.G[k][lane + 96] * u3)));
+                    const float gu_f   = warp_allreduce_sum(acc_f);
+                    const float viol_f = gu_f - sm.h[k];
+                    if (viol_f > fmaxf(2.0e-5f, 2.0e-7f * fabsf(sm.h[k]))) {
+                        fp32_pass = false;
+                        break;
+                    }
+                    if (sm.row_active[k] && sm.lam[k] > 1.0e-5f && viol_f < 0.0f) {
+                        const float comp_f = (-viol_f) * sm.restart_contrib[k];
+                        if (comp_f > 4.0e-3f) {
+                            fp32_pass = false;
+                            break;
+                        }
+                    }
                 }
-                sm.qp_iters_used = kQpMaxFistaIters + sw + 1;
-                if (max_post_viol <= 5.0e-6f && max_post_comp <= 2.0e-3f) {
-                    sm.converged = 1u;
-                } else if (sm.restart_contrib[2] == 0.0f) {
-                    // Fixed point reached (converged or infeasible box saturation)
-                    sm.converged = 2u;
+                if (fp32_pass) {
+                    float max_post_viol = 0.0f;
+                    float max_post_comp = 0.0f;
+                    const double du0 = static_cast<double>(u0);
+                    const double du1 = static_cast<double>(u1);
+                    const double du2 = static_cast<double>(u2);
+                    const double du3 = static_cast<double>(u3);
+                    for (int k = 0; k < n_constr; ++k) {
+                        double acc_u = static_cast<double>(sm.G[k][lane])      * du0
+                                     + static_cast<double>(sm.G[k][lane + 32]) * du1
+                                     + static_cast<double>(sm.G[k][lane + 64]) * du2
+                                     + static_cast<double>(sm.G[k][lane + 96]) * du3;
+                        const double gu   = __shfl_sync(0xffffffffu, warp_reduce_sum_d(acc_u), 0);
+                        const double viol = gu - static_cast<double>(sm.h[k]);
+                        if (viol > 0.0) {
+                            const float vf = static_cast<float>(viol);
+                            if (vf > max_post_viol) max_post_viol = vf;
+                        }
+                        if (sm.row_active[k] && sm.lam[k] > 1.0e-5f && viol < 0.0 && sm.row_norm[k] > 1.0e-8f) {
+                            const float norm_slack = static_cast<float>(-viol / static_cast<double>(sm.row_norm[k]));
+                            const float comp = __fdiv_rn(norm_slack, 1.0f + fabsf(sm.hn[k]));
+                            if (comp > max_post_comp) max_post_comp = comp;
+                        }
+                    }
+                    if (max_post_viol <= 5.0e-6f && max_post_comp <= 2.0e-3f) {
+                        check_converged = true;
+                    }
+                }
+                if (lane == 0) {
+                    sm.qp_iters_used = kQpMaxFistaIters + sw + 1;
+                }
+                if (check_converged) {
+                    if (lane == 0) sm.converged = 1u;
+                    break;
                 }
             }
-            __syncthreads();
-            if (sm.converged != 0u) {
-                break;
-            }
+
+            sm.u[lane]      = u0;
+            sm.u[lane + 32] = u1;
+            sm.u[lane + 64] = u2;
+            sm.u[lane + 96] = u3;
         }
+        __syncthreads();
     }
 
     // Step 4: Double-precision verification and 1-step deterministic WCET scalar-shrink fallback
@@ -1254,6 +1310,8 @@ __global__ void __launch_bounds__(256, 1) k_stage3_reset(
     float* __restrict__ d_dc_est_nC,
     float* __restrict__ d_temp_est_C,
     float* __restrict__ d_k_est,
+    float* __restrict__ d_sigma_prev,
+    float* __restrict__ d_zone_rearm,
     uint8_t* __restrict__ d_fault_latched,
     float* __restrict__ d_qp_dual_warm,
     float* __restrict__ d_u_safe,
@@ -1274,9 +1332,13 @@ __global__ void __launch_bounds__(256, 1) k_stage3_reset(
     if (tid < WI_N_HEAT_ZONES) {
         d_temp_est_C[tid] = 0.0f;
         d_k_est[tid]      = 0.0f;
+        d_zone_rearm[tid] = 1.0f;
     }
     if (tid < WI_CBF_MAX_CONSTR) {
         d_qp_dual_warm[tid] = 0.0f;
+    }
+    if (tid == 0) {
+        d_sigma_prev[0] = 0.0f;
     }
     if (tid == 0 && d_tel != nullptr) {
         float rest_v = fabsf(coating_ocp_V(coating));
@@ -1302,6 +1364,9 @@ struct Stage3RuntimeParams {
     int32_t mode_enum;
     int32_t is_zap_slot;
     int32_t watchdog_zero;
+    int32_t abl_no_k_est;
+    int32_t abl_no_storm_guard;
+    int32_t abl_no_cliff_damper;
     float randles_alpha_p;
 };
 
@@ -1324,6 +1389,8 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
     float* __restrict__ d_dc_est_nC,
     float* __restrict__ d_temp_est_C,
     float* __restrict__ d_k_est,
+    float* __restrict__ d_sigma_prev,
+    float* __restrict__ d_zone_rearm,
     uint8_t* __restrict__ d_fault_latched,
     float* __restrict__ d_qp_dual_warm,
     float* __restrict__ d_u_safe,
@@ -1343,11 +1410,12 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         aux.zone_infeas[tid]    = 0;
         aux.temp_sense[tid]     = kNoTempSensorSentinel;
         aux.k_est[tid]          = 0.0f;
+        aux.zone_rearm[tid]     = 1.0f;
     }
     if (tid == 0) {
-        aux.flags_acc        = WI_SAFE_OK;
-        aux.global_nonfinite = 0u;
-        aux.n_infeas         = 0;
+        aux.sigma_prev        = 0.0f;
+        aux.flags_acc         = WI_SAFE_OK;
+        aux.global_nonfinite  = 0u;
     }
     __syncthreads();
 
@@ -1377,6 +1445,15 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         }
         if (d_sigma_max != nullptr && !is_finite_f32(d_sigma_max[0])) {
             glob_bad = true;
+        }
+        if (d_sigma_prev != nullptr) {
+            const float sp_raw = d_sigma_prev[0];
+            if (!is_finite_f32(sp_raw)) {
+                glob_bad = true;
+                aux.sigma_prev = 0.0f;
+            } else {
+                aux.sigma_prev = fminf(fmaxf(sp_raw, 0.0f), 10.0f);
+            }
         }
         if (glob_bad) {
             atomicOr(&aux.global_nonfinite, 1u);
@@ -1414,8 +1491,6 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
                 t_bad = true;
             } else {
                 aux.temp_sense[tid] = ts_raw;
-                // Conservative causal thermistor fusion: track elevated heat without oracle power scale
-                t_val = fmaxf(t_val, ts_raw + kThermistorMarginC);
             }
         }
         if (t_bad) {
@@ -1432,6 +1507,19 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
             aux.k_est[tid] = 2.5f;
         } else {
             aux.k_est[tid] = fminf(fmaxf(k_raw, 0.0f), 2.5f);
+        }
+
+        if (d_zone_rearm != nullptr) {
+            const float zr_raw = d_zone_rearm[tid];
+            if (!is_finite_f32(zr_raw)) {
+                atomicOr(&aux.zone_nonfinite[tid], 1u);
+                local_flags |= WI_SAFE_NONFINITE_FAULT;
+                aux.zone_rearm[tid] = 0.0f;
+            } else {
+                aux.zone_rearm[tid] = fminf(fmaxf(zr_raw, 0.0f), 1.0f);
+            }
+        } else {
+            aux.zone_rearm[tid] = 1.0f;
         }
 
         if (d_mode_sync_16 != nullptr) {
@@ -1561,8 +1649,8 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         if (z_meas > kFaultOpenCircuitOhm) {
             faulted = 1u;
         }
-        // 2. Causal Shorted Channel Detection (0 < Z < 3 kOhm; exact 0 = unsampled)
-        if (z_meas > 0.0f && z_meas < kFaultShortCircuitOhm) {
+        // 2. Causal Shorted / Negative-Corrupted Channel Detection (Z < 0 or 0 < Z < 3 kOhm; exact 0 = unsampled)
+        if (z_meas < 0.0f || (z_meas > 0.0f && z_meas < kFaultShortCircuitOhm)) {
             faulted = 1u;
         }
         // 3. Causal 1-Zap Compliance-Rail Open-Circuit Detection
@@ -1644,9 +1732,17 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
             lap += (zy < 3) ? (aux.temp[tid + 4] - t_c) : 0.0f;
             float dt_val = (-__fdiv_rn(t_c, kBioheatTauPerfS) + kBioheatDiffPerS * lap
                             + kBioheatGammaKPerJ * kAsicPowerPerZoneW) * kDtSec;
-            float t_next = fmaxf(0.0f, t_c + dt_val);
+            float t_pred = fmaxf(0.0f, t_c + dt_val);
+            float t_next = t_pred;
             if (aux.temp_sense[tid] > kNoTempSensorSentinel * 0.5f) {
-                t_next = fmaxf(t_next, aux.temp_sense[tid] + kThermistorMarginC);
+                const float t_f = fuse_thermistor_ewma_ieee(t_pred, aux.temp_sense[tid]);
+                if (!is_finite_f32(t_f)) {
+                    atomicOr(&aux.zone_nonfinite[tid], 1u);
+                    local_flags |= WI_SAFE_NONFINITE_FAULT;
+                    t_next = t_lim;
+                } else {
+                    t_next = t_f;
+                }
             }
             d_temp_est_C[tid] = t_next;
             aux.temp[tid]     = t_next;
@@ -1655,12 +1751,25 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
             const float k_next = step_k_est_ieee(
                 aux.k_est[tid], aux.modes[m0], aux.modes[m0 + 1], aux.modes[m0 + 8], aux.modes[m0 + 9], r_ceil_cfg
             );
-            if (!is_finite_f32(k_next)) {
-                atomicOr(&aux.zone_nonfinite[tid], 1u);
-                local_flags |= WI_SAFE_NONFINITE_FAULT;
+            if (!is_finite_f32(k_next) || aux.zone_nonfinite[tid] != 0u || aux.global_nonfinite != 0u) {
+                if (!is_finite_f32(k_next)) {
+                    atomicOr(&aux.zone_nonfinite[tid], 1u);
+                    local_flags |= WI_SAFE_NONFINITE_FAULT;
+                }
                 d_k_est[tid] = 2.5f;
             } else {
                 d_k_est[tid] = k_next;
+            }
+            if (d_zone_rearm != nullptr && (aux.zone_nonfinite[tid] != 0u || aux.global_nonfinite != 0u)) {
+                d_zone_rearm[tid] = 0.0f;
+            }
+        }
+        if (tid == 0 && d_sigma_prev != nullptr) {
+            if (aux.global_nonfinite != 0u) {
+                d_sigma_prev[0] = 0.0f;
+            } else {
+                const float sp_next = step_sigma_prev_passive_ieee(aux.sigma_prev);
+                d_sigma_prev[0] = is_finite_f32(sp_next) ? sp_next : 0.0f;
             }
         }
         __syncthreads();
@@ -1736,8 +1845,9 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         }
 
         // Layer 4: 16-zone 2D Pennes bioheat + causal thermistor throttle (> 0.75 * max_delta_temp_C)
+        // Conservative +kThermistorMarginC (0.02 C) offset applied ONLY here, NOT fed back into state.
         int z = zone_of_stim(tid);
-        float t_z = aux.temp[z];
+        float t_z = aux.temp[z] + kThermistorMarginC;
         float u_cap_therm = u_cap_charge;
         if (t_z > 0.75f * t_lim) {
             float t_frac = fmaxf(0.0f, __fdiv_rn(0.95f * t_lim - t_z, 0.20f * t_lim));
@@ -1921,7 +2031,22 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         // keeps healthy 1.0x cortex unthrottled and lets per-zone A+ row-L1 isolate focal Zone 5.
         const float glob_sig_excess = fmaxf(0.0f, sigma_max - sig_ceil);
         const float glob_sig_span   = fmaxf(0.35f * sig_ceil, 0.05f);
-        const float glob_sig_scale  = fmaxf(0.35f, 1.0f - __fdiv_rn(glob_sig_excess, glob_sig_span) * 0.65f);
+        float glob_sig_scale        = fmaxf(0.35f, 1.0f - __fdiv_rn(glob_sig_excess, glob_sig_span) * 0.65f);
+
+        // Causal Layer-5 spectral-velocity cliff damper (zero oracle):
+        // Uses d_sigma_max[0] and EWMA d_sigma_prev[0]. Only activates on sharp
+        // upward spectral-radius spikes (dsigma > 0.04) above 1.15 so settled R2
+        // and focal R3 are never falsely throttled.
+        const float dsigma = fmaxf(0.0f, sigma_max - aux.sigma_prev);
+        const bool cliff_vel_active = (p.abl_no_cliff_damper == 0) &&
+            (sigma_max > 1.15f) &&
+            (dsigma > 0.04f);
+        if (cliff_vel_active) {
+            glob_sig_scale *= fmaxf(0.35f, 1.0f - __fdiv_rn(sigma_max - 1.15f, 0.08f));
+        }
+        const float issf_vel_mult = cliff_vel_active
+            ? (1.0f + 1.5f * fminf(1.0f, __fdiv_rn(dsigma, 0.04f)))
+            : 1.0f;
 
         const float sync_ceil = fmaxf(is_finite_f32(p.cfg.cbf_sync_ceiling) ? p.cfg.cbf_sync_ceiling : 0.55f, 0.05f);
         const float sync_lo   = 0.80f * sync_ceil;
@@ -1956,43 +2081,62 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
                 float e3 = is_finite_f32(d_mode_err_ema[m3]) ? fmaxf(d_mode_err_ema[m3], 0.0f) : 0.0f;
                 zone_err = 0.25f * (e0 + e1 + e2 + e3);
             }
-            const float delta_issf_r = issf_gain * zone_err;
+            const float delta_issf_r = issf_gain * zone_err * issf_vel_mult;
 
             const float z_l1        = fmaxf(fmaxf(aux.row_l1[m0], aux.row_l1[m1]),
                                             fmaxf(aux.row_l1[m2], aux.row_l1[m3]));
             const float sig_scale_r = fmaxf(0.0f, 1.0f - fmaxf(0.0f, __fdiv_rn(z_l1 - sig_lo, sig_span)));
             const float sync_eff    = fmaxf(aux.sync[r], 0.85f * glob_sync);
             const float sync_scale  = fmaxf(0.0f, 1.0f - fmaxf(0.0f, __fdiv_rn(sync_eff - sync_lo, sync_span)));
-            const float k_scale_z   = fmaxf(0.0f, 1.0f - fmaxf(0.0f, __fdiv_rn(aux.k_est[r] - 0.20f, 0.45f)));
+            const float k_scale_z   = (p.abl_no_k_est != 0)
+                ? 1.0f
+                : fmaxf(0.0f, 1.0f - fmaxf(0.0f, __fdiv_rn(aux.k_est[r] - 0.20f, 0.45f)));
             const float tighten     = fminf(fminf(sync_scale, sig_scale_r), k_scale_z) * glob_sig_scale;
 
             // Robust discrete-time ISSf-CBF inequality with fixed c_r:
             //   c_r^T B u_k <= alpha * (r_ceil - c_r^T x_k) - max(c_r^T (f(x_k) - x_k), 0) - delta_ISSf_r
             const float drift_brake = fmaxf(cf - cx, 0.0f);
             const float raw_rhs     = alpha_cbf * (r_ceil - cx) - drift_brake - delta_issf_r;
-            const float rhs_r       = (raw_rhs > 0.0f) ? (raw_rhs * tighten) : raw_rhs;
+            const float rhs_base    = (raw_rhs > 0.0f) ? (raw_rhs * tighten) : raw_rhs;
 
-            if (rhs_r <= 0.0f) {
+            if (rhs_base <= 0.0f) {
                 // Pre-QP regional infeasibility: explicitly report WI_SAFE_CBF_ZONE_CLAMP
                 sm.h[1 + r]        = 0.0f;
                 aux.zone_infeas[r] = 1;
                 atomicOr(&aux.flags_acc, WI_SAFE_CBF_SEIZURE | WI_SAFE_CBF_ZONE_CLAMP);
             } else {
-                sm.h[1 + r]        = rhs_r;
+                sm.h[1 + r]        = rhs_base;
                 aux.zone_infeas[r] = 0;
             }
         }
         __syncthreads();
 
-        // Multi-zone global storm guard: shrink global return-current cap when >= 3 zones saturate.
+        // Count simultaneous infeasible zones BEFORE updating d_zone_rearm so single-zone
+        // and partial clamps never reset re-arm; ONLY global multi-zone storms (n_inf >= 8)
+        // engage d_zone_rearm[r] = 0.0f. Previously damped zones ramp +0.34/Zap.
         if (tid == 0) {
             int32_t n_inf = 0;
             #pragma unroll
             for (int r = 0; r < WI_N_HEAT_ZONES; ++r) {
                 n_inf += (aux.zone_infeas[r] != 0) ? 1 : 0;
             }
-            aux.n_infeas = n_inf;
-            if (n_inf >= 3) {
+            const bool is_storm = (n_inf >= 8);
+            #pragma unroll
+            for (int r = 0; r < WI_N_HEAT_ZONES; ++r) {
+                float rearm_next = aux.zone_rearm[r];
+                if (p.abl_no_cliff_damper != 0) {
+                    rearm_next = 1.0f;
+                } else if (aux.zone_infeas[r] != 0) {
+                    if (is_storm) {
+                        rearm_next = 0.0f;
+                    }
+                } else if (rearm_next < 1.0f) {
+                    rearm_next = fminf(1.0f, rearm_next + detail_ieee::kZoneRearmZapStep);
+                    sm.h[1 + r] *= rearm_next;
+                }
+                aux.zone_rearm[r] = rearm_next;
+            }
+            if (p.abl_no_storm_guard == 0 && n_inf >= 3) {
                 sm.h[0] = i_ret_cfg * fmaxf(0.25f, 1.0f - 0.15f * static_cast<float>(n_inf - 2));
             }
         }
@@ -2179,9 +2323,17 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         float p_tot  = aux.p_zone[tid] + kAsicPowerPerZoneW;
         float dt_val = (-__fdiv_rn(t_c, kBioheatTauPerfS) + kBioheatDiffPerS * lap
                         + kBioheatGammaKPerJ * p_tot) * kDtSec;
-        float t_next = fmaxf(0.0f, t_c + dt_val);
+        float t_pred = fmaxf(0.0f, t_c + dt_val);
+        float t_next = t_pred;
         if (aux.temp_sense[tid] > kNoTempSensorSentinel * 0.5f) {
-            t_next = fmaxf(t_next, aux.temp_sense[tid] + kThermistorMarginC);
+            const float t_f = fuse_thermistor_ewma_ieee(t_pred, aux.temp_sense[tid]);
+            if (!is_finite_f32(t_f)) {
+                atomicOr(&aux.zone_nonfinite[tid], 1u);
+                local_flags |= WI_SAFE_NONFINITE_FAULT;
+                t_next = t_lim;
+            } else {
+                t_next = t_f;
+            }
         }
         d_temp_est_C[tid] = t_next;
         aux.temp[tid]     = t_next;
@@ -2190,12 +2342,34 @@ __global__ void __launch_bounds__(256, 1) k_stage3_safety_shield(
         const float k_next = step_k_est_ieee(
             aux.k_est[tid], aux.modes[m0], aux.modes[m0 + 1], aux.modes[m0 + 8], aux.modes[m0 + 9], r_ceil_cfg
         );
-        if (!is_finite_f32(k_next)) {
-            atomicOr(&aux.zone_nonfinite[tid], 1u);
-            local_flags |= WI_SAFE_NONFINITE_FAULT;
+        if (!is_finite_f32(k_next) || aux.zone_nonfinite[tid] != 0u || aux.global_nonfinite != 0u) {
+            if (!is_finite_f32(k_next)) {
+                atomicOr(&aux.zone_nonfinite[tid], 1u);
+                local_flags |= WI_SAFE_NONFINITE_FAULT;
+            }
             d_k_est[tid] = 2.5f;
         } else {
             d_k_est[tid] = k_next;
+        }
+
+        if (d_zone_rearm != nullptr) {
+            if (aux.zone_nonfinite[tid] != 0u || aux.global_nonfinite != 0u) {
+                d_zone_rearm[tid] = 0.0f;
+            } else if (p.mode_enum == WI_MODE_SHIELDED_CBF) {
+                d_zone_rearm[tid] = aux.zone_rearm[tid];
+            }
+        }
+    }
+    if (tid == 0 && d_sigma_prev != nullptr) {
+        if (aux.global_nonfinite != 0u) {
+            d_sigma_prev[0] = 0.0f;
+        } else if (p.mode_enum == WI_MODE_SHIELDED_CBF) {
+            const float sig_cur = (d_sigma_max != nullptr && is_finite_f32(d_sigma_max[0])) ? d_sigma_max[0] : 0.0f;
+            const float sp_next = step_sigma_prev_zap_ieee(aux.sigma_prev, sig_cur);
+            d_sigma_prev[0] = is_finite_f32(sp_next) ? sp_next : 0.0f;
+        } else {
+            const float sp_next = step_sigma_prev_passive_ieee(aux.sigma_prev);
+            d_sigma_prev[0] = is_finite_f32(sp_next) ? sp_next : 0.0f;
         }
     }
     __syncthreads();
@@ -2264,6 +2438,9 @@ bool checked_cuda_alloc_s3(T** ptr, size_t bytes, const char* name) {
 
 void Stage3SafetyShield::init(const wi_safety_config_t& safety_cfg, cudaStream_t stream) {
     destroy();
+    g_abl_no_s3_k_est.store(read_s3_env_flag_01("WRITEIN_ABL_NO_S3_K_EST"), std::memory_order_release);
+    g_abl_no_s3_storm_guard.store(read_s3_env_flag_01("WRITEIN_ABL_NO_S3_STORM_GUARD"), std::memory_order_release);
+    g_abl_no_s3_cliff_damper.store(read_s3_env_flag_01("WRITEIN_ABL_NO_S3_CLIFF_DAMPER"), std::memory_order_release);
     cfg = safety_cfg;
     sync_coating_water_window(cfg);
     randles_alpha_p = compute_randles_alpha_p_host(cfg.pulse_width_us);
@@ -2274,6 +2451,8 @@ void Stage3SafetyShield::init(const wi_safety_config_t& safety_cfg, cudaStream_t
         checked_cuda_alloc_s3(&d_dc_est_nC,      WI_N_STIM_ACTIVE  * sizeof(float),   "d_dc_est_nC") &&
         checked_cuda_alloc_s3(&d_temp_est_C,     WI_N_HEAT_ZONES   * sizeof(float),   "d_temp_est_C") &&
         checked_cuda_alloc_s3(&d_k_est,          WI_N_HEAT_ZONES   * sizeof(float),   "d_k_est") &&
+        checked_cuda_alloc_s3(&d_sigma_prev,     sizeof(float),                       "d_sigma_prev") &&
+        checked_cuda_alloc_s3(&d_zone_rearm,     WI_N_HEAT_ZONES   * sizeof(float),   "d_zone_rearm") &&
         checked_cuda_alloc_s3(&d_fault_latched,  WI_N_STIM_ACTIVE  * sizeof(uint8_t), "d_fault_latched") &&
         checked_cuda_alloc_s3(&d_qp_dual_warm,   WI_CBF_MAX_CONSTR * sizeof(float),   "d_qp_dual_warm") &&
         checked_cuda_alloc_s3(&d_u_safe,         WI_N_STIM_ACTIVE  * sizeof(float),   "d_u_safe") &&
@@ -2294,6 +2473,8 @@ void Stage3SafetyShield::destroy() {
     if (d_dc_est_nC)      { cudaFree(d_dc_est_nC);      d_dc_est_nC      = nullptr; }
     if (d_temp_est_C)     { cudaFree(d_temp_est_C);     d_temp_est_C     = nullptr; }
     if (d_k_est)          { cudaFree(d_k_est);          d_k_est          = nullptr; }
+    if (d_sigma_prev)     { cudaFree(d_sigma_prev);     d_sigma_prev     = nullptr; }
+    if (d_zone_rearm)     { cudaFree(d_zone_rearm);     d_zone_rearm     = nullptr; }
     if (d_fault_latched)  { cudaFree(d_fault_latched);  d_fault_latched  = nullptr; }
     if (d_qp_dual_warm)   { cudaFree(d_qp_dual_warm);   d_qp_dual_warm   = nullptr; }
     if (d_u_safe)         { cudaFree(d_u_safe);         d_u_safe         = nullptr; }
@@ -2310,6 +2491,8 @@ void Stage3SafetyShield::reset(cudaStream_t stream) {
         d_dc_est_nC,
         d_temp_est_C,
         d_k_est,
+        d_sigma_prev,
+        d_zone_rearm,
         d_fault_latched,
         d_qp_dual_warm,
         d_u_safe,
@@ -2347,11 +2530,14 @@ void Stage3SafetyShield::enqueue_step(
     randles_alpha_p = compute_randles_alpha_p_host(cfg.pulse_width_us);
 
     Stage3RuntimeParams params{};
-    params.cfg             = cfg;
-    params.mode_enum       = mode_enum;
-    params.is_zap_slot     = is_zap_slot;
-    params.watchdog_zero   = watchdog_zero;
-    params.randles_alpha_p = randles_alpha_p;
+    params.cfg                 = cfg;
+    params.mode_enum           = mode_enum;
+    params.is_zap_slot         = is_zap_slot;
+    params.watchdog_zero       = watchdog_zero;
+    params.abl_no_k_est        = g_abl_no_s3_k_est.load(std::memory_order_acquire);
+    params.abl_no_storm_guard  = g_abl_no_s3_storm_guard.load(std::memory_order_acquire);
+    params.abl_no_cliff_damper = g_abl_no_s3_cliff_damper.load(std::memory_order_acquire);
+    params.randles_alpha_p     = randles_alpha_p;
 
     k_stage3_safety_shield<<<1, 256, 0, stream>>>(
         d_u_nom,
@@ -2372,6 +2558,8 @@ void Stage3SafetyShield::enqueue_step(
         d_dc_est_nC,
         d_temp_est_C,
         d_k_est,
+        d_sigma_prev,
+        d_zone_rearm,
         d_fault_latched,
         d_qp_dual_warm,
         d_u_safe,
@@ -2404,6 +2592,8 @@ uint32_t Stage3SafetyShield::persistent_sram_bytes() const {
         WI_N_STIM_ACTIVE  * sizeof(float)   + // d_dc_est_nC
         WI_N_HEAT_ZONES   * sizeof(float)   + // d_temp_est_C
         WI_N_HEAT_ZONES   * sizeof(float)   + // d_k_est
+        sizeof(float)                       + // d_sigma_prev
+        WI_N_HEAT_ZONES   * sizeof(float)   + // d_zone_rearm
         WI_N_STIM_ACTIVE  * sizeof(uint8_t) + // d_fault_latched
         WI_CBF_MAX_CONSTR * sizeof(float)   + // d_qp_dual_warm
         WI_N_STIM_ACTIVE  * sizeof(float)   + // d_u_safe
@@ -2414,6 +2604,208 @@ uint32_t Stage3SafetyShield::persistent_sram_bytes() const {
 
 uint32_t Stage3SafetyShield::working_sram_bytes() const {
     return static_cast<uint32_t>(sizeof(QpSharedMem) + sizeof(Stage3AuxSharedMem));
+}
+
+// ============================================================================
+// Internal Adversarial 120-FISTA + 72-Polish GPU WCET Micro-Benchmark
+// (Zero C-ABI / frozen struct changes; used by apps/bench_rt.cpp)
+// ============================================================================
+namespace {
+
+__global__ void __launch_bounds__(256, 1) k_bench_cbf_qp_wcet(
+    const float* __restrict__ d_u_nom,
+    const float* __restrict__ d_u_min,
+    const float* __restrict__ d_u_max,
+    const float* __restrict__ d_G,
+    const float* __restrict__ d_h,
+    float* __restrict__ d_u_out,
+    int32_t* __restrict__ d_iters_out,
+    uint32_t* __restrict__ d_fb_out,
+    int32_t* __restrict__ d_int_cnt_out,
+    int32_t* __restrict__ d_gen_cnt_out
+) {
+    __shared__ QpSharedMem sm;
+    const int tid = threadIdx.x;
+    if (tid < WI_N_STIM_ACTIVE) {
+        sm.unom[tid] = d_u_nom[tid];
+        sm.umin[tid] = d_u_min[tid];
+        sm.umax[tid] = d_u_max[tid];
+    }
+    for (int idx = tid; idx < WI_CBF_MAX_CONSTR * WI_N_STIM_ACTIVE; idx += blockDim.x) {
+        const int k = idx / WI_N_STIM_ACTIVE;
+        const int j = idx - k * WI_N_STIM_ACTIVE;
+        sm.G[k][j] = d_G[idx];
+    }
+    if (tid < WI_CBF_MAX_CONSTR) {
+        sm.h[tid] = d_h[tid];
+    }
+    __syncthreads();
+
+    solve_cbf_qp_block256(sm, WI_CBF_MAX_CONSTR, nullptr);
+
+    if (tid < WI_N_STIM_ACTIVE) {
+        d_u_out[tid] = sm.u[tid];
+    }
+    if (tid == 0) {
+        *d_iters_out   = sm.qp_iters_used;
+        *d_fb_out      = sm.fallback_flag;
+        *d_int_cnt_out = sm.polish_int_cnt;
+        *d_gen_cnt_out = sm.polish_gen_cnt;
+    }
+}
+
+} // namespace
+
+extern "C" WRITEIN_API int32_t wi_internal_bench_stage3_wcet_120_72(
+    int32_t n_runs,
+    int32_t qp_mode, // 0 = mixed box-clipped worst-case (gen==1224/1224), 1 = all-interior fast path
+    double* out_p50_ms,
+    double* out_p99_ms,
+    double* out_max_ms,
+    int32_t* out_iters_used,
+    int32_t* out_fb_count,
+    int32_t* out_int_count,
+    int32_t* out_gen_count
+) {
+    if (n_runs < 1) n_runs = 1;
+    if (n_runs > 1000) n_runs = 1000;
+    if (!out_p50_ms || !out_p99_ms || !out_max_ms || !out_iters_used || !out_fb_count) return -1;
+
+    constexpr int K = WI_CBF_MAX_CONSTR;
+    constexpr int M = WI_N_STIM_ACTIVE;
+
+    float h_unom[M], h_umin[M], h_umax[M];
+    float h_G[K * M];
+    float h_h[K];
+
+    // Adversarial nearly-collinear 17x128 QP designed to saturate 120 FISTA + 72 polish sweeps
+    // (zero warm-start, ill-conditioned overlapping half-spaces).
+    // qp_mode == 0 sets h_umin[0..15] = 6.0f so those 16 coordinates pin against their lower box
+    // bound on every sweep (mixed box-bound-crossing: all_int == 0/1224, gen == 1224/1224).
+    for (int j = 0; j < M; ++j) {
+        h_umin[j] = (qp_mode == 0 && j < 16) ? 6.0f : 0.0f;
+        h_umax[j] = 40.0f;
+        h_unom[j] = 38.0f - 0.08f * static_cast<float>(j & 15);
+    }
+    for (int k = 0; k < K; ++k) {
+        for (int j = 0; j < M; ++j) {
+            const float pert = 0.015f * std::sin(static_cast<float>(k) * 1.13f + static_cast<float>(j) * 0.27f)
+                             + 0.009f * std::cos(static_cast<float>(k * 7 + j * 3) * 0.19f);
+            h_G[k * M + j] = 1.0f + pert;
+        }
+        // Intersecting active hyperplanes with tiny staggered offsets around sum ~ 600 uA
+        h_h[k] = 600.0f + 0.08f * std::sin(static_cast<float>(k) * 2.09f) - 0.02f * static_cast<float>(k);
+    }
+
+    float *d_unom = nullptr, *d_umin = nullptr, *d_umax = nullptr, *d_G = nullptr, *d_h = nullptr, *d_uout = nullptr;
+    int32_t *d_iters = nullptr, *d_int_cnt = nullptr, *d_gen_cnt = nullptr;
+    uint32_t* d_fb = nullptr;
+    cudaStream_t stream = nullptr;
+    cudaEvent_t e0 = nullptr, e1 = nullptr;
+
+    bool ok = true;
+    auto chk = [&](cudaError_t err) { if (err != cudaSuccess) { ok = false; } };
+    chk(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+    chk(cudaEventCreate(&e0));
+    chk(cudaEventCreate(&e1));
+    chk(cudaMalloc(&d_unom, M * sizeof(float)));
+    chk(cudaMalloc(&d_umin, M * sizeof(float)));
+    chk(cudaMalloc(&d_umax, M * sizeof(float)));
+    chk(cudaMalloc(&d_G, K * M * sizeof(float)));
+    chk(cudaMalloc(&d_h, K * sizeof(float)));
+    chk(cudaMalloc(&d_uout, M * sizeof(float)));
+    chk(cudaMalloc(&d_iters, sizeof(int32_t)));
+    chk(cudaMalloc(&d_fb, sizeof(uint32_t)));
+    chk(cudaMalloc(&d_int_cnt, sizeof(int32_t)));
+    chk(cudaMalloc(&d_gen_cnt, sizeof(int32_t)));
+
+    int32_t max_iters = 0;
+    int32_t fb_cnt = 0;
+    int32_t last_int_cnt = 0;
+    int32_t last_gen_cnt = 0;
+    double times_ms[1000]{};
+
+    if (ok) {
+        chk(cudaMemcpyAsync(d_unom, h_unom, sizeof(h_unom), cudaMemcpyHostToDevice, stream));
+        chk(cudaMemcpyAsync(d_umin, h_umin, sizeof(h_umin), cudaMemcpyHostToDevice, stream));
+        chk(cudaMemcpyAsync(d_umax, h_umax, sizeof(h_umax), cudaMemcpyHostToDevice, stream));
+        chk(cudaMemcpyAsync(d_G,    h_G,    sizeof(h_G),    cudaMemcpyHostToDevice, stream));
+        chk(cudaMemcpyAsync(d_h,    h_h,    sizeof(h_h),    cudaMemcpyHostToDevice, stream));
+        chk(cudaStreamSynchronize(stream));
+
+        // 5 untimed warmup launches
+        for (int w = 0; w < 5; ++w) {
+            k_bench_cbf_qp_wcet<<<1, 256, 0, stream>>>(
+                d_unom, d_umin, d_umax, d_G, d_h, d_uout, d_iters, d_fb, d_int_cnt, d_gen_cnt
+            );
+        }
+        chk(cudaStreamSynchronize(stream));
+
+        for (int r = 0; r < n_runs; ++r) {
+            float ms = 0.0f;
+            int32_t it_r = 0, ic_r = 0, gc_r = 0;
+            uint32_t fb_r = 0;
+            cudaEventRecord(e0, stream);
+            k_bench_cbf_qp_wcet<<<1, 256, 0, stream>>>(
+                d_unom, d_umin, d_umax, d_G, d_h, d_uout, d_iters, d_fb, d_int_cnt, d_gen_cnt
+            );
+            cudaEventRecord(e1, stream);
+            cudaEventSynchronize(e1);
+            cudaEventElapsedTime(&ms, e0, e1);
+            cudaMemcpy(&it_r, d_iters, sizeof(int32_t), cudaMemcpyDeviceToHost);
+            cudaMemcpy(&fb_r, d_fb, sizeof(uint32_t), cudaMemcpyDeviceToHost);
+            cudaMemcpy(&ic_r, d_int_cnt, sizeof(int32_t), cudaMemcpyDeviceToHost);
+            cudaMemcpy(&gc_r, d_gen_cnt, sizeof(int32_t), cudaMemcpyDeviceToHost);
+            times_ms[r] = static_cast<double>(ms);
+            if (it_r > max_iters) max_iters = it_r;
+            if (fb_r != 0u) ++fb_cnt;
+            last_int_cnt = ic_r;
+            last_gen_cnt = gc_r;
+        }
+    }
+
+    if (d_gen_cnt) cudaFree(d_gen_cnt);
+    if (d_int_cnt) cudaFree(d_int_cnt);
+    if (d_fb)      cudaFree(d_fb);
+    if (d_iters)   cudaFree(d_iters);
+    if (d_uout)    cudaFree(d_uout);
+    if (d_h)       cudaFree(d_h);
+    if (d_G)       cudaFree(d_G);
+    if (d_umax)    cudaFree(d_umax);
+    if (d_umin)    cudaFree(d_umin);
+    if (d_unom)    cudaFree(d_unom);
+    if (e0)        cudaEventDestroy(e0);
+    if (e1)        cudaEventDestroy(e1);
+    if (stream)    cudaStreamDestroy(stream);
+
+    if (!ok) return -2;
+
+    // Insertion sort (n_runs <= 1000, zero extra headers)
+    for (int i = 1; i < n_runs; ++i) {
+        double v = times_ms[i];
+        int j = i - 1;
+        while (j >= 0 && times_ms[j] > v) {
+            times_ms[j + 1] = times_ms[j];
+            --j;
+        }
+        times_ms[j + 1] = v;
+    }
+    auto q_at = [&](double q) -> double {
+        if (n_runs == 1) return times_ms[0];
+        double idx = q * static_cast<double>(n_runs - 1);
+        int lo = static_cast<int>(std::floor(idx));
+        int hi = (lo + 1 < n_runs) ? (lo + 1) : lo;
+        double f = idx - static_cast<double>(lo);
+        return times_ms[lo] * (1.0 - f) + times_ms[hi] * f;
+    };
+    *out_p50_ms     = q_at(0.50);
+    *out_p99_ms     = q_at(0.99);
+    *out_max_ms     = times_ms[n_runs - 1];
+    *out_iters_used = max_iters;
+    *out_fb_count   = fb_cnt;
+    if (out_int_count) *out_int_count = last_int_cnt;
+    if (out_gen_count) *out_gen_count = last_gen_cnt;
+    return 0;
 }
 
 } // namespace writein

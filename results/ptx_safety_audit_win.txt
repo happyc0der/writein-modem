@@ -1,0 +1,22 @@
+﻿PTX Safety Audit (Step 4R-v7 Final) — Windows RTX 3080 Ti (sm_86, CUDA 12.1.66, MSVC 14.36.32532)
+Flags: nvcc -ptx -arch=sm_86 --ftz=false --prec-div=true --prec-sqrt=true --fmad=true --expt-relaxed-constexpr -Xptxas=-v -DWRITEIN_BUILD_DLL -DWRITEIN_N_NEURONS_OVERRIDE=16384 -Iinclude
+Date: 2026-12-21T15:12:41Z
+
+TU: src/stage3_cbf.cu
+  PTX lines: 19136
+  Entry kernels (4): _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae25k_solve_cbf_qp_standaloneEPKfS2_S2_S2_S2_iPfPj, _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae14k_stage3_resetENS_12wi_coating_tEPfS2_S2_S2_S2_S2_S2_PhS2_S2_S2_PNS_18Stage3TelemetryDevE, _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae22k_stage3_safety_shieldEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_PhS3_S3_S3_PNS_18Stage3TelemetryDevENS0_19Stage3RuntimeParamsE, _ZN7writein46_GLOBAL__N__d2aa9e0d_13_stage3_cbf_cu_0fc1b3ae19k_bench_cbf_qp_wcetEPKfS2_S2_S2_S2_PfPiPjS4_S4_
+  .ftz occurrences: 0
+  .approx occurrences: 0
+  nvcc output: stage3_cbf.cu
+
+TU: src/pipeline_graph.cu
+  PTX lines: 1034
+  Entry kernels (2): _ZN7writein50_GLOBAL__N__ddc20d85_17_pipeline_graph_cu_f2d61fe721k_s3_snapshot_pre_zapEPKfS2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_, _ZN7writein50_GLOBAL__N__ddc20d85_17_pipeline_graph_cu_f2d61fe730k_s3_rollback_watchdog_passiveEPKfS2_S2_S2_S2_S2_S2_S2_S2_S2_S2_PfS3_S3_S3_S3_S3_S3_S3_S3_PNS_18Stage3TelemetryDevEff
+  .ftz occurrences: 0
+  .approx occurrences: 0
+  nvcc output: pipeline_graph.cu
+
+=== cuobjdump --dump-resource-usage build/bin/writein_core.dll (summary) ===
+  Function count in DLL: 27
+  Non-zero STACK entries: 0
+  Non-zero LOCAL entries: 0

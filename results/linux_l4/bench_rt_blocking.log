@@ -1,0 +1,41 @@
+===========================================================================
+ writein-modem Real-Time Closed-Loop SIL Benchmark & Hardware Audit
+===========================================================================
+ GPU: NVIDIA L4 (sm_89) | Neurons: 16384 | Sync: blocking | Rollback Snap: 1800 B | Passive Boot: 240 ticks
+ Mode: shielded_cbf      | TDM: 20 ticks (100 Hz) | Coating: SIROF/IrOx | Main I/O: PCIe Host-DMA SIL (20.5KB H2D+D2H)
+ Ticks: 20000 measured (10.00 s bio-time) + 3900 warmup | Seed: 20261215
+ Faults: exc=1.00x, gaba=1.00x, Z=1.00x, asic_pwr=1.00x
+---------------------------------------------------------------------------
+ Main Run Latency (ms) |    p50    |    p95    |    p99    |   p99.9   |    max
+---------------------------------------------------------------------------
+ Host Wall-Clock       |   0.1053  |   0.3106  |   0.3517  |   0.3765  |   0.4443
+ GPU Compute (Event)   |   0.0667  |    ---    |   0.2821  |   0.2856  |   0.2899
+ Compute+DMA+0.85ms(*) |   0.9553  |   1.1606  |   1.2017  |   1.2265  |   1.2943
+   Per-TDM-Slot Wall   | Slot 0 (Zap CBF-QP)   : p50=0.2170 p99=0.2553 max=0.3105 ms (n=1000)
+                       | Slot 19 (Pre-Zap MPC) : p50=0.3423 p99=0.3943 max=0.4443 ms | +0.85ms p50=1.1923 max=1.2943 (n=1000)
+                       | Listen Slots          : p50=0.1046 p99=0.1443 max=0.2740 ms (n=18000)
+ (*) Compute+DMA + Assumed 0.85ms Front-End Const (Excludes RF/ADC/EMA):
+     0.50 ms ADC framing + 0.35 ms causal alg lag + host_wall_ms.
+     Wired/on-head PCIe Host-DMA SIL fits <2.0 ms with 20,480 B/tick; wireless
+     split-implant must run Stage 1 on-implant (1024ch@20kHz = 327.68 Mbps > RF).
+---------------------------------------------------------------------------
+ Software Deadline Gate (>1.80ms): 0 / 20000 (0.0000%)
+ Hard Miss              (>2.00ms): 0 / 20000 (0.0000%)
+ Linux VM Forensics    : CPU %steal = 0.000% | involuntary ctx switches = 0
+   Stage 3 GPU WCET clipped  (120+72, cold, n=30): p50=1.2600 p99=1.2626 max=1.2626 ms vs 2.0000 ms (iters=192, fb=30, int=0, gen=1224)
+   Stage 3 GPU WCET interior (120+72, cold, n=30): p50=0.6420 p99=0.6438 max=0.6441 ms vs 2.0000 ms (iters=192, fb=30, int=1224, gen=0)
+---------------------------------------------------------------------------
+ Clinical Safety & Cortical Audit (STAGE 0 PLANT GROUND TRUTH):
+   Oracle Seizure Ticks (Global/Focal): 0 / 20000 (focal=0, peak_mode=31.0 Hz)
+   Oracle Electrochem Violations      : 0 / 20000
+   Plant Max Charge / Phase           : 2.675 nC   (limit <= 4.0 nC)
+   Plant Max |V_pol| (vs S3 est)      : 0.228 V    (S3 est=0.392 V, window [-0.6, +0.8] V)
+   Plant Max |V_rail|                 : 1.914 V    (limit <= 4.0 V)
+   Plant Max DC Leakage               : 1.278 nA   (limit <= 5.0 nA)
+   Plant Max Delta Temp (vs S3 est)   : 0.0862 C    (S3 est=0.1346 C, limit < 1.0 C)
+   Plant Max Net Return Current       : 600.00 uA   (limit <= 600 uA)
+   CBF Interventions / Zone Clamp     : 173 | Zone-Clamp Zaps: 0 | QP Shrink Fallback: 0/1000 (0.00%)
+   Avg QP Iters / Gate / Non-Finite   : 39.7 | Software Deadline Gate Trips: 0 | Non-Finite Faults: 0
+   Mean Oracle/Demix Rate             : 9.21 / 8.38 Hz | Zap Stim: 4.69 uA (last 20%: 4.69 uA) | MSE: 0.0395
+===========================================================================
+Wrote JSON summary to: results_final/bench_rt_blocking.json

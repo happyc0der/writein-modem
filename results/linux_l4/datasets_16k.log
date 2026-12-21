@@ -1,0 +1,22 @@
+[N1] Active stream: 1,024-ch Synthetic N1-Shaped Throughput Benchmark (0 real N1 bytes; data.zip HTTP 404)
+[ERAASR] Loaded real macaque ICMS tensor 'data_trials_by_time_by_channels' shape=(30, 7501, 24) from data/eraasr/exampleDataTensor.mat
+[ERAASR] Native 24-ch macaque stream (30 trials, 15000 ticks): detected 600 pulses across 30 trials (within_trial_ipi_ticks=[5, 6, 7])
+[1,024-ch Synthetic N1-Shaped Throughput Benchmark (0 real N1 bytes; data.zip HTTP 404)] Running Offline 3-Stage PCA-ERAASR (1024 ch, 10 trials, K=4,2,4) ...
+  [Offline 3-Stage 1024ch, 10 tr] NB rej=24.51 dB (trial mean=24.45, min=23.19 @ tr4), B1=24.65 dB | Shared MF F1: all=1.000, in-train=0.999 (P=0.998 R=1.000), quiet=1.000 | OMP Mirror F1: all=0.920, in-train=0.862, quiet=0.920 | Unspiked FP (Hz/ch): Shared q=0.00 t=0.00, OMP q=0.00 t=0.01 | wall=1100.6 ms, lookahead=1000.0 ms
+[1,024-ch Synthetic N1-Shaped Throughput Benchmark (0 real N1 bytes; data.zip HTTP 404)] Measuring single-channel -150 uV spike amplitude survival ...
+[1,024-ch Synthetic N1-Shaped Throughput Benchmark (0 real N1 bytes; data.zip HTTP 404)] Running Stage-1 Causal LOCO GPU (1024 ch, 10 trials, blank=0 & blank=1) ...
+  [Causal GPU 1024ch, 10 tr]      NB rej=23.10 dB (trial mean=23.04, min=21.75 @ tr4, int=23.10), B1=23.41 dB | p50=0.063 ms, p99.9=0.249 ms
+    Shared F1 : all=0.930, in-train=0.825 (P=0.708 R=0.989), quiet=0.951
+    GPU OMP F1: all=0.915 (P=0.861 R=0.976), in-train=0.830 (P=0.789 R=0.876), quiet=0.919
+    Unspiked FP (Hz/ch): Shared quiet=1.83, in-train=2.61 | OMP quiet=0.00, in-train=0.01
+    1-ch -150 uV Spike Survival: GPU mean=82.9% min=82.9% (Ch10=82.9%) vs Offline mean=100.0% min=100.0%
+[Primate ICMS Artifacts (djoshea/eraasr — Native 24ch Real Macaque, All 30 Trials)] Running Offline 3-Stage PCA-ERAASR (24 ch, 30 trials, K=4,2,4) ...
+  [Offline 3-Stage 24ch, 30 tr] NB rej=33.83 dB (trial mean=33.60, min=31.86 @ tr4), B1=34.02 dB | Shared MF F1: all=0.387, in-train=0.147 (P=0.080 R=0.995), quiet=0.671 | OMP Mirror F1: all=0.581, in-train=0.428, quiet=0.636 | Unspiked FP (Hz/ch): Shared q=17.70 t=164.53, OMP q=7.04 t=39.83 | wall=329.2 ms, lookahead=7500.0 ms
+[Primate ICMS Artifacts (djoshea/eraasr — Native 24ch Real Macaque, All 30 Trials)] Measuring single-channel -150 uV spike amplitude survival ...
+[Primate ICMS Artifacts (djoshea/eraasr — Native 24ch Real Macaque, All 30 Trials)] Running Stage-1 Causal LOCO GPU (24 ch, 30 trials, blank=0 & blank=1) ...
+  [Causal GPU 24ch, 30 tr]      NB rej=31.81 dB (trial mean=31.63, min=30.44 @ tr3, int=31.59), B1=32.70 dB | p50=0.038 ms, p99.9=0.076 ms
+    Shared F1 : all=0.299, in-train=0.092 (P=0.048 R=0.993), quiet=0.721
+    GPU OMP F1: all=0.604 (P=0.439 R=0.972), in-train=0.430 (P=0.286 R=0.865), quiet=0.666
+    Unspiked FP (Hz/ch): Shared quiet=16.50, in-train=382.89 | OMP quiet=5.25, in-train=34.52
+    1-ch -150 uV Spike Survival: GPU mean=94.5% min=93.4% (Ch10=93.7%) vs Offline mean=100.0% min=99.9%
+[datasets] Wrote results_final/stage1_real_datasets.json and results_final/stage1_real_datasets.png

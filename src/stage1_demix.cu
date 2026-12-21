@@ -19,12 +19,17 @@
 
 #include "writein/stage1_demix.cuh"
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 namespace writein {
 namespace {
+
+// Runtime ablation toggle (read once inside Stage1Demixer::init(); zero ABI change).
+std::atomic<int32_t> g_abl_no_s1_cal_guard{0};
 
 // === Physical & DSP Constants (fs = 20,000 Hz, dt = 50 us = 0.05 ms) ===
 constexpr float kLsbToUv        = 0.25f;       // 0.25 uV / LSB int16 ADC scale
@@ -45,13 +50,18 @@ constexpr int32_t kNoRecentPulseSamples = 1000000;
 // online from observed pre-stimulation quiet excess MUA power referenced to kNominalRestRateHz.
 constexpr float kInitTileNoisePow      = 42.3f;   // Initial per-tile SOS-filtered noise variance prior (uV^2)
 constexpr float kRefOmpSpkAmpUv        = 125.0f;  // Nominal rec_gain=1.0 mean OMP spike amplitude (uV)
-constexpr float kNominalRestRateHz     = 8.5f;    // Biological resting V1 baseline rate prior (Hz)
-constexpr float kInitBaseExcessPow     = 302.0f;  // Safe startup prior before post-transient calibration ticks arrive (uV^2)
-constexpr float kMinBaseExcessPow      = 210.0f;  // Lower clamp so cold-start / low-SNR frames never inflate gain
-constexpr float kMaxBaseExcessPow      = 2500.0f; // Upper clamp (supports >8x nominal local neuron density)
-constexpr float kMinValidCalExcessPow  = 120.0f;  // Minimum post-transient biological excess power accepted for calibration
-constexpr float kCalWarmupListenTicks  = 45.0f;   // Wait >25 ms past membrane startup transient before calibrating
-constexpr float kCalWindowTicks        = 120.0f;  // Up to 120 calm post-transient listen ticks for baseline average
+constexpr float kNominalRestRateHz     = 10.2f;   // Resting E+I MUA prior (Hz); gives ~1.18x conservative lead for TDM-10 EMA
+constexpr float kInitBaseExcessPow     = 362.0f;  // Uncalibrated startup prior preserving 10.2/362 = 8.5/302 (uV^2)
+constexpr float kMinBaseExcessPow      = 120.0f;  // Lower clamp below 16k resting ~193 uV^2 so 16k never clips at floor
+constexpr float kRef1xDensityExcessPow = 200.0f;  // Reference 1.0x resting excess power for Poisson occupancy density_scale
+constexpr float kMaxBaseExcessPow      = 5000.0f; // Upper clamp (supports >16x nominal local neuron density)
+constexpr float kMinValidCalExcessPow  = 50.0f;   // Minimum post-transient biological excess power accepted for calibration
+// Lag 1..3 autocorrelations of the base asymmetric 16-tap unit-norm spike template
+constexpr float kTplAc1 =  0.51355f;
+constexpr float kTplAc2 = -0.25888f;
+constexpr float kTplAc3 = -0.46883f;
+constexpr float kCalWarmupListenTicks  = 105.0f;  // Wait 52.5 ms past membrane startup silence & rebound wave before calibrating
+constexpr float kCalWindowTicks        = 60.0f;   // 60 calm ticks (30 ms, 3,840 tile-ticks) — locks 100% within 240-tick boot on 16k & 49k
 constexpr float kCcipcaCapSamples      = 40.0f;   // Causal CCIPCA effective tracking window (samples)
 constexpr float kLocoDomRatioLimit     = 0.75f;   // Guard: skip LOCO mode on ch if u_c^2 >= 0.75 * ||u||^2
 
@@ -70,7 +80,7 @@ constexpr int kAuxClDrive        = 12; // row 12:     [WI_N_CHANNELS] latched cl
 constexpr int kAuxAlphaTail      = 13; // row 13:     [WI_N_CHANNELS] adaptive per-channel slow-tail decay
 constexpr int kAuxTileNoiseFloor = 14; // row 14:     [0..63] tile_nf (uV^2); [64..127] tile_ex_pow scratch
 constexpr int kAuxTileSpkAmp     = 15; // row 15:     [0..63] per-tile calm OMP spike amplitude EMA (uV)
-constexpr int kAuxScalars        = 16; // row 16:     [0]=cc_cnt, [1]=cal_warm, [2]=cal_cnt, [3]=cal_sum, [4]=base_ex_pow, [5]=prev_cand_ex, [6]=stable_streak
+constexpr int kAuxScalars        = 16; // row 16:     [0]=cc_cnt, [1]=cal_warm, [2]=cal_cnt, [3]=cal_sum, [4]=base_ex_pow, [5]=prev_cand_ex, [6]=stable_streak, [7]=prev_cycle_calm, [8]=last_cal_ssp, [9]=base_spk_amp, [10]=prev_env, [11]=prev_peak_env, [64..127]=unstim_cnt
 constexpr int kAuxTotalRows      = 17;
 
 // Exact 2-section SOS 2nd-order Butterworth bandpass (300 - 6,000 Hz @ 20 kHz)
@@ -231,6 +241,11 @@ __global__ void stage1_reset_state_kernel(
         d_aux_buf[sc_base + 4] = kInitBaseExcessPow;
         d_aux_buf[sc_base + 5] = 0.0f;
         d_aux_buf[sc_base + 6] = 0.0f;
+        d_aux_buf[sc_base + 7] = 0.0f;
+        d_aux_buf[sc_base + 8] = 0.0f;
+        d_aux_buf[sc_base + 9] = kRefOmpSpkAmpUv;
+        d_aux_buf[sc_base + 10] = 0.0f;
+        d_aux_buf[sc_base + 11] = 0.0f;
     }
 }
 
@@ -555,9 +570,15 @@ void stage1_artifact_car_filter_kernel(
     __shared__ int32_t s_reset_train;
     __shared__ int32_t s_reset_cc_p1;
     __shared__ int32_t s_any_stim_nz;
+    __shared__ float s_prev_env;
+    __shared__ float s_prev_peak_env;
+    __shared__ int32_t s_edge_action; // 0=none, 1=same-train next pulse, 2=new train reset
 
     if (ch == 0) {
         s_any_stim_nz = 0;
+        const int sc_base = kAuxScalars * WI_N_CHANNELS;
+        s_prev_env = sanitize_float(d_aux_buf[sc_base + 10], 0.0f, 20000.0f, 0.0f);
+        s_prev_peak_env = sanitize_float(d_aux_buf[sc_base + 11], 0.0f, 20000.0f, 0.0f);
     }
     __syncthreads();
 
@@ -580,35 +601,21 @@ void stage1_artifact_car_filter_kernel(
     const bool actual_zap = (is_zap_slot != 0) && (!has_cmd || s_any_stim_nz != 0);
 
     // Read persistent pulse phase & train counter on thread 0 (strictly causal past state!)
+    // In replay mode (!has_cmd), pulse phase k is snapped causally to exact sample-level rising edges
+    // inside the sample loop (0.0 ms lookahead), eliminating +-10-sample tick-quantization jumps.
     if (ch == 0) {
         const int32_t ssp_prev = d_samples_since_pulse[0];
         const float pc_prev = sanitize_float(d_pulse_count[0], 0.0f, 100000.0f, 0.0f);
-        if (actual_zap) {
-            if (!has_cmd && ssp_prev > kTrainGapResetSamples) {
-                // Long inter-train silence (>30 ms) -> new stimulation train/trial; zero old templates cleanly!
-                s_prior_pulses = 0.0f;
-                s_reset_train = 1;
-                s_reset_cc_p1 = 0;
-                s_cc_cnt_init = 0.0f;
-                d_pulse_count[0] = 0.0f;
-            } else {
-                // If previous pulse had IPI < 60 samples and never reached k==59, commit it now;
-                // for normal IPI >= 60 samples, d_pulse_count was already incremented at k==59!
-                float pc_cur = pc_prev;
-                if (ssp_prev > 0 && ssp_prev < WI_CAUSAL_ERAASR_LEN) {
-                    pc_cur = fminf(pc_prev + 1.0f, 100000.0f);
-                    d_pulse_count[0] = pc_cur;
-                }
-                s_prior_pulses = pc_cur;
-                s_reset_train = 0;
-                // When transitioning from Pulse 0 (raw artifact subspace) to Pulse 1 (residual subspace),
-                // re-seed CCIPCA cleanly on the post-template residual!
-                const int32_t r_p1 = (!has_cmd && pc_cur >= 0.5f && pc_cur < 1.5f) ? 1 : 0;
-                s_reset_cc_p1 = r_p1;
-                s_cc_cnt_init = (r_p1 != 0)
-                    ? 0.0f
-                    : sanitize_float(d_aux_buf[kAuxScalars * WI_N_CHANNELS + 0], 0.0f, 1e6f, 0.0f);
+        if (has_cmd && actual_zap) {
+            float pc_cur = pc_prev;
+            if (ssp_prev > 0 && ssp_prev < WI_CAUSAL_ERAASR_LEN) {
+                pc_cur = fminf(pc_prev + 1.0f, 100000.0f);
+                d_pulse_count[0] = pc_cur;
             }
+            s_prior_pulses = pc_cur;
+            s_reset_train = 0;
+            s_reset_cc_p1 = 0;
+            s_cc_cnt_init = sanitize_float(d_aux_buf[kAuxScalars * WI_N_CHANNELS + 0], 0.0f, 1e6f, 0.0f);
             s_k0 = 0;
         } else {
             s_prior_pulses = pc_prev;
@@ -620,11 +627,14 @@ void stage1_artifact_car_filter_kernel(
     }
     __syncthreads();
 
-    const float prior_pulses = s_prior_pulses;
+    float prior_pulses = s_prior_pulses;
     const int32_t k0 = s_k0;
     const int32_t reset_train = s_reset_train;
     const int32_t reset_cc_p1 = s_reset_cc_p1;
     float cc_cnt = s_cc_cnt_init;
+    int32_t k_cur = k0;
+    float prev_env = s_prev_env;
+    float prev_peak_env = s_prev_peak_env;
 
     // On train reset, zero all 60 template bins for every channel so trial t-1 cannot leak into trial t pulse 0.
     if (reset_train != 0 && active_ch) {
@@ -663,6 +673,8 @@ void stage1_artifact_car_filter_kernel(
         }
         d_aux_buf[kAuxClDrive * WI_N_CHANNELS + ch] = sanitize_float(sd, -5000.0f, 5000.0f, 0.0f);
         if (ch < WI_N_MODES) {
+            // Increment unstim_cnt ONLY on actual_zap so globally muted CBF emergency clamps
+            // (!actual_zap) never advance unstim_cnt during hyperexcitable storms.
             const float u_loc = fabsf(s_stim[2 * ch]) + fabsf(s_stim[2 * ch + 1]);
             const int u_idx = kAuxScalars * WI_N_CHANNELS + 64 + ch;
             const float prev_u_cnt = sanitize_float(d_aux_buf[u_idx], 0.0f, 10000.0f, 0.0f);
@@ -703,15 +715,85 @@ void stage1_artifact_car_filter_kernel(
     const float sp_rail_lsb = has_cmd ? kSpRailPlant : kSpRailReplay;
 
     for (int s = 0; s < WI_SAMPLES_PER_TICK; ++s) {
-        const int32_t k = k0 + s;
-        const bool in_pulse_win = (k >= 0 && k < WI_CAUSAL_ERAASR_LEN);
-
         const float raw_lsb = active_ch ? static_cast<float>(d_raw_frame[s * n_channels + ch]) : 0.0f;
         const float abs_lsb = fabsf(raw_lsb);
         const float x_uV = raw_lsb * kLsbToUv;
         if (active_ch) {
             raw_pow_acc += x_uV * x_uV;
         }
+
+        // Strictly causal 0.0 ms sample-level rising-edge snap in replay mode (!has_cmd).
+        // Aligns k = 0 to the exact sample where the pulse rising edge arrives (eliminating
+        // +-10-sample tick-boundary jumps on macaque trials 12 & 23) with zero future lookahead.
+        if (!has_cmd && k_cur >= 47) {
+            const float env_sum = block_reduce_sum_1(
+                active_ch ? fabsf(x_uV) : 0.0f, lane, warp, n_warps, s_warp_a, s_car_sum
+            );
+            const float env = env_sum * inv_n_ch;
+            int32_t ea = 0;
+            if (ch == 0) {
+                const float d_env = env - prev_env;
+                const float env_thr = (k_cur > kTrainGapResetSamples)
+                    ? 1100.0f
+                    : fmaxf(1100.0f, 0.70f * prev_peak_env);
+                if (k_cur >= 48 && d_env > 900.0f && env > env_thr) {
+                    ea = (k_cur > kTrainGapResetSamples) ? 2 : 1;
+                    prev_peak_env = (ea == 2 || prev_peak_env < 1.0f)
+                        ? env
+                        : (0.80f * prev_peak_env + 0.20f * env);
+                } else if (k_cur >= 62 && ((k_cur - 62) % 60 == 0)) {
+                    // Decay adaptive threshold if a pulse is missed (e.g., amplitude ramp-down)
+                    prev_peak_env = fmaxf(1100.0f, prev_peak_env * 0.70f);
+                }
+                prev_env = env;
+                s_edge_action = ea;
+            }
+            __syncthreads();
+            ea = s_edge_action;
+            if (ea != 0) {
+                if (ea == 2) {
+                    prior_pulses = 0.0f;
+                    cc_cnt = 0.0f;
+                    art_fast = 0.0f;
+                    art_slow = 0.0f;
+                    pulse_gain = 1.0f;
+                    if (active_ch) {
+                        for (int j = 0; j < WI_CAUSAL_ERAASR_LEN; ++j) {
+                            d_pulse_tpl[j * WI_N_CHANNELS + ch] = 0.0f;
+                        }
+                        if (need_ccipca) {
+                            for (int m = 0; m < kNumSpModes; ++m) {
+                                d_aux_buf[(kAuxSpBasis0 + m) * WI_N_CHANNELS + ch] = 0.0f;
+                            }
+                        }
+                        d_aux_buf[kAuxPulseShift * WI_N_CHANNELS + ch] = 0.0f;
+                    }
+                } else {
+                    if (k_cur > 0 && k_cur < WI_CAUSAL_ERAASR_LEN) {
+                        prior_pulses = fminf(prior_pulses + 1.0f, 100000.0f);
+                    }
+                    if (prior_pulses >= 0.5f && prior_pulses < 1.5f) {
+                        cc_cnt = 0.0f;
+                        if (need_ccipca && active_ch) {
+                            for (int m = 0; m < kNumSpModes; ++m) {
+                                d_aux_buf[(kAuxSpBasis0 + m) * WI_N_CHANNELS + ch] = 0.0f;
+                            }
+                        }
+                    }
+                }
+                if (active_ch) {
+                    d_aux_buf[kAuxGainNum * WI_N_CHANNELS + ch] = 0.0f;
+                    d_aux_buf[kAuxGainDen * WI_N_CHANNELS + ch] = 0.0f;
+                    d_aux_buf[kAuxShiftNum * WI_N_CHANNELS + ch] = 0.0f;
+                    d_aux_buf[kAuxShiftDen * WI_N_CHANNELS + ch] = 0.0f;
+                    d_aux_buf[kAuxGsCross * WI_N_CHANNELS + ch] = 0.0f;
+                }
+                k_cur = 0;
+            }
+        }
+
+        const int32_t k = k_cur;
+        const bool in_pulse_win = (k >= 0 && k < WI_CAUSAL_ERAASR_LEN);
 
         const bool is_sat_blank = (!active_ch) || (abs_lsb > kSatHardLsb);
         const bool is_sat_sp = (!active_ch) || (abs_lsb >= sp_rail_lsb);
@@ -746,7 +828,8 @@ void stage1_artifact_car_filter_kernel(
                             : sanitize_float(pulse_gain * tpl_k + p_shift * dtpl_k, -12000.0f, 12000.0f, 0.0f);
                     }
                     if (k == WI_CAUSAL_ERAASR_LEN - 1) {
-                        art_slow = art_pred;
+                        // Seamless k=59 -> k=60 handoff on Pulse 0 too (eliminates step-ringing FPs at dt=6)
+                        art_slow = (prior_pulses >= 1.0f) ? art_pred : x_uV;
                     }
                 } else {
                     art_slow *= kAlphaArtSlow;
@@ -899,12 +982,21 @@ void stage1_artifact_car_filter_kernel(
             } else if (abs_lsb > kSatKneeLsb) {
                 blank_w = (kSatHardLsb - abs_lsb) / (kSatHardLsb - kSatKneeLsb);
             }
-            if (actual_zap) {
-                if (s < 4) {
+            if (has_cmd) {
+                if (actual_zap) {
+                    if (s < 4) {
+                        blank_w = 0.0f;
+                        damp_iir = true;
+                    } else if (s < 7) {
+                        blank_w *= static_cast<float>(s - 3) * 0.25f;
+                    }
+                }
+            } else if (k >= 0 && k < 7) {
+                if (k < 4) {
                     blank_w = 0.0f;
                     damp_iir = true;
-                } else if (s < 7) {
-                    blank_w *= static_cast<float>(s - 3) * 0.25f;
+                } else {
+                    blank_w *= static_cast<float>(k - 3) * 0.25f;
                 }
             }
         }
@@ -1061,6 +1153,13 @@ void stage1_artifact_car_filter_kernel(
                 lfp_st *= 0.92f;
             }
         }
+
+        if (k_cur == WI_CAUSAL_ERAASR_LEN - 1) {
+            prior_pulses = fminf(prior_pulses + 1.0f, 100000.0f);
+        }
+        if (k_cur < kNoRecentPulseSamples) {
+            k_cur += 1;
+        }
     }
 
     // Causal end-of-tick state writeback
@@ -1103,13 +1202,14 @@ void stage1_artifact_car_filter_kernel(
             if (need_ccipca) {
                 d_aux_buf[kAuxScalars * WI_N_CHANNELS + 0] = cc_cnt;
             }
-
-            const int32_t next_ssp = k0 + WI_SAMPLES_PER_TICK;
-            // Increment d_pulse_count only at end-of-pulse (k==59) so trial t-1 cannot leak into trial t pulse 0.
-            if (next_ssp == WI_CAUSAL_ERAASR_LEN) {
-                d_pulse_count[0] = fminf(prior_pulses + 1.0f, 100000.0f);
+            if (!has_cmd) {
+                const int sc_base = kAuxScalars * WI_N_CHANNELS;
+                d_aux_buf[sc_base + 10] = sanitize_float(prev_env, 0.0f, 20000.0f, 0.0f);
+                d_aux_buf[sc_base + 11] = sanitize_float(prev_peak_env, 0.0f, 20000.0f, 0.0f);
             }
-            d_samples_since_pulse[0] = (next_ssp < kNoRecentPulseSamples) ? next_ssp : kNoRecentPulseSamples;
+
+            d_pulse_count[0] = fminf(prior_pulses, 100000.0f);
+            d_samples_since_pulse[0] = (k_cur < kNoRecentPulseSamples) ? k_cur : kNoRecentPulseSamples;
         }
     }
 }
@@ -1200,18 +1300,34 @@ __global__ void stage1_tiled_omp_demix_kernel(
     }
     __syncwarp();
 
-    // 2. Robust tile noise-floor estimation (for OMP threshold + per-channel 10-sample MUA power)
+    // 2. Robust tile matched-filter noise-floor estimation (sigma_MF via clipped lag-1..3 autocovariance)
+    //    + per-channel 10-sample MUA power. Avoids 22 uV clipping bias and handles double-bandpassed noise.
     float abs_sum = 0.0f;
+    float r0_sum = 0.0f;
+    float r1_sum = 0.0f;
+    float r2_sum = 0.0f;
+    float r3_sum = 0.0f;
     float mua_pow_part = 0.0f;
-    const float noise_clip = is_real_zap ? 45.0f : 22.0f;
+    const float noise_clip = is_real_zap ? 60.0f : 45.0f;
     if (ch_valid) {
         #pragma unroll
         for (int t = 0; t < 8; ++t) {
-            const float sv = s_sig[c][t_start + t];
+            const int tap = t_start + t;
+            const float sv = s_sig[c][tap];
             const float av = fabsf(sv);
-            abs_sum += fminf(av, noise_clip);
+            const float sc = fminf(fmaxf(sv, -noise_clip), noise_clip);
+            abs_sum += fabsf(sc);
+            r0_sum += sc * sc;
+            if (tap + 3 < WI_TEMPLATE_TAPS) {
+                const float sc1 = fminf(fmaxf(s_sig[c][tap + 1], -noise_clip), noise_clip);
+                const float sc2 = fminf(fmaxf(s_sig[c][tap + 2], -noise_clip), noise_clip);
+                const float sc3 = fminf(fmaxf(s_sig[c][tap + 3], -noise_clip), noise_clip);
+                r1_sum += sc * sc1;
+                r2_sum += sc * sc2;
+                r3_sum += sc * sc3;
+            }
             // Uncapped spike-band MUA envelope over the newest 10 samples (taps 6..15)
-            if ((t_start + t) >= 6) {
+            if (tap >= 6) {
                 const float cs = fminf(av, 450.0f);
                 mua_pow_part += cs * cs;
             }
@@ -1224,13 +1340,26 @@ __global__ void stage1_tiled_omp_demix_kernel(
         s_ch_pow[tid] = ch_valid ? my_ch_pow : 0.0f;
     }
     const float tile_abs_sum = warp_reduce_sum(abs_sum);
+    const float tile_r0_sum = warp_reduce_sum(r0_sum);
+    const float tile_r1_sum = warp_reduce_sum(r1_sum);
+    const float tile_r2_sum = warp_reduce_sum(r2_sum);
+    const float tile_r3_sum = warp_reduce_sum(r3_sum);
     const float tile_mua_pow = warp_reduce_sum(mua_pow_part);
     if (tid == 0) {
         const float denom = static_cast<float>(active_ch_in_tile * WI_TEMPLATE_TAPS);
+        const float denom_pairs = static_cast<float>(active_ch_in_tile * (WI_TEMPLATE_TAPS - 3));
         const float mean_abs = tile_abs_sum / fmaxf(denom, 1.0f);
-        const float max_sig = is_real_zap ? 35.0f : 16.0f;
-        const float sigma_est = fminf(fmaxf(mean_abs * 1.25331414f, 6.5f), max_sig);
-        s_thresh = (is_real_zap ? 6.5f : 5.2f) * sigma_est;
+        const float r0 = tile_r0_sum / fmaxf(denom, 1.0f);
+        const float r1 = tile_r1_sum / fmaxf(denom_pairs, 1.0f);
+        const float r2 = tile_r2_sum / fmaxf(denom_pairs, 1.0f);
+        const float r3 = tile_r3_sum / fmaxf(denom_pairs, 1.0f);
+        const float corr_sq = fmaxf(
+            1.0f + 2.0f * (kTplAc1 * r1 + kTplAc2 * r2 + kTplAc3 * r3) / fmaxf(r0, 1e-4f),
+            0.5f
+        );
+        const float max_sig = is_real_zap ? 65.0f : 32.0f;
+        const float sigma_mf = fminf(fmaxf(mean_abs * 1.25331414f * sqrtf(corr_sq), 6.5f), max_sig);
+        s_thresh = (is_real_zap ? 6.5f : 5.2f) * sigma_mf;
     }
     __syncwarp();
     const float thresh = s_thresh;
@@ -1472,11 +1601,12 @@ __global__ void stage1_tiled_omp_demix_kernel(
                 tile_nf = sanitize_float(tile_nf, 5.0f, 500.0f, kInitTileNoisePow);
                 d_aux_buf[kAuxTileNoiseFloor * WI_N_CHANNELS + mode_id] = tile_nf;
 
-                // Slow recording-gain drift tracker from calm single-unit OMP amplitudes (rate-gated).
+                // Slow recording-gain drift tracker from isolated calm single-unit OMP amplitudes.
                 float tile_spk_amp = sanitize_float(
                     d_aux_buf[kAuxTileSpkAmp * WI_N_CHANNELS + mode_id], 55.0f, 195.0f, kRefOmpSpkAmpUv
                 );
-                if (prev_rate < 24.0f && tile_spk_sum >= 0.5f && tile_spk_sum <= 4.5f && pass0_amp_cnt > 0.5f) {
+                if (prev_rate < 24.0f && thresh <= 115.0f && tile_spk_sum >= 0.5f && tile_spk_sum <= 4.5f
+                    && pass0_amp_cnt > 0.5f) {
                     const float mean_wam = pass0_amp_sum / pass0_amp_cnt;
                     // Subtract threshold-censoring shift when noise_scale rises above nominal (thresh_nom ~ 42 uV)
                     const float amp_adj = fminf(
@@ -1489,14 +1619,17 @@ __global__ void stage1_tiled_omp_demix_kernel(
                 }
 
                 // Linear density-calibrated MUA firing rate (0..260 Hz):
-                // excess_pow / gain_sq scales proportionally with local neuron density and firing rate;
-                // normalizing by unsupervised quiet baseline `base_ex_pow` adapts automatically across
-                // neuron densities (e.g., 16k vs 49k) without compile-time neuron count knowledge.
-                const float amp_ratio = tile_spk_amp * (1.0f / kRefOmpSpkAmpUv);
-                const float gain_sq = fminf(fmaxf(amp_ratio * amp_ratio, 0.25f), 2.25f);
+                // Store raw excess_pow in ex_slot so base_ex_pow and base_spk_amp share identical
+                // calibration-time units; normalize runtime excess_pow by rel_gain_sq referenced
+                // to calibration-time base_spk_amp (sc_base + 9) to eliminate early-vs-late drift.
+                const float base_spk_amp = sanitize_float(
+                    d_aux_buf[sc_base + 9], 55.0f, 195.0f, kRefOmpSpkAmpUv
+                );
+                const float amp_ratio = tile_spk_amp / base_spk_amp;
+                const float rel_gain_sq = fminf(fmaxf(amp_ratio * amp_ratio, 0.25f), 2.25f);
                 const float excess_pow = fmaxf(mean_mua_pow - tile_nf, 0.0f);
-                const float ex_norm = excess_pow / gain_sq;
-                d_aux_buf[ex_slot] = sanitize_float(ex_norm, 0.0f, 1e6f, 0.0f);
+                d_aux_buf[ex_slot] = sanitize_float(excess_pow, 0.0f, 1e6f, 0.0f);
+                const float ex_norm = excess_pow / rel_gain_sq;
 
                 const float cal_hz_per_uv2 = kNominalRestRateHz / base_ex_pow;
                 const float inst_rate = fminf(fmaxf(ex_norm * cal_hz_per_uv2, 0.0f), 260.0f);
@@ -1524,6 +1657,7 @@ __global__ void stage1_sync_and_stats_kernel(
     float* __restrict__ d_aux_buf,
     int32_t n_channels,
     int32_t is_zap_slot,
+    int32_t abl_no_cal_guard,
     float* __restrict__ d_mode_sync,
     float* __restrict__ d_global_stats
 ) {
@@ -1606,7 +1740,12 @@ __global__ void stage1_sync_and_stats_kernel(
                             d_aux_buf[sc_b + 4],
                             kMinBaseExcessPow, kMaxBaseExcessPow, kInitBaseExcessPow
                         );
-                        density_scale = fmaxf(0.5f, cur_b / kInitBaseExcessPow);
+                        const float b_amp = sanitize_float(
+                            d_aux_buf[sc_b + 9], 55.0f, 195.0f, kRefOmpSpkAmpUv
+                        );
+                        const float b_amp_r = b_amp * (1.0f / kRefOmpSpkAmpUv);
+                        const float b_gain_sq = fminf(fmaxf(b_amp_r * b_amp_r, 0.25f), 2.25f);
+                        density_scale = fmaxf(0.5f, (cur_b / b_gain_sq) / kRef1xDensityExcessPow);
                     }
                 }
                 const float frac_norm = (density_scale > 1.05f || density_scale < 0.95f)
@@ -1631,33 +1770,48 @@ __global__ void stage1_sync_and_stats_kernel(
         const float r1 = ((tid + 32) < active_modes) ? sanitize_float(d_mode_rates[tid + 32], 0.0f, 300.0f, 0.0f) : 0.0f;
         const float rate_sum = warp_reduce_sum(r0 + r1);
 
-        // Reduce per-tile normalized excess MUA power for unsupervised online calibration.
+        // Reduce per-tile raw excess MUA power + tile_spk_amp for unsupervised online calibration.
         // Uses ONLY genuinely quiet background modes (unstimulated for >= 35 consecutive Zap
         // cycles = >= 350 ms at 100 Hz TDM so NMDA/rebound transients have fully decayed,
-        // density-invariant local LFP coherence < 0.12, and calm mode rate < 32 Hz, or
-        // pre-stim pc == 0) with >= 24 quiet modes active simultaneously plus spatial-CV
-        // and temporal-streak stationarity guards so neither cold-start silence,
-        // switching-symbol rebound waves, nor hyperexcitable mute windows can bias the
-        // density estimate at 16k or 49k+.
+        // density-invariant local LFP coherence < 0.10 post-stim (< 0.25 during u=0 rest),
+        // and calm mode rate < 32 Hz once seeded, or pre-stim pc == 0) with >= 24 quiet modes
+        // active simultaneously plus spatial-CV (smoothed-rate CV <= 0.65 rest / <= 0.50 post-stim,
+        // raw ex_slot sanity CV <= 3.0) and strict cycle-calm temporal-streak (>= 8 pre-stim /
+        // >= 25 post-stim) stationarity guards.
         float ex_acc = 0.0f;
         float ex_acc2 = 0.0f;
+        float rate_acc = 0.0f;
+        float rate_acc2 = 0.0f;
+        float amp_acc = 0.0f;
         float ex_valid = 0.0f;
         if (d_aux_buf != nullptr) {
+            const int sc_base_r = kAuxScalars * WI_N_CHANNELS;
+            const float c_cnt_pre = sanitize_float(d_aux_buf[sc_base_r + 2], 0.0f, 1000.0f, 0.0f);
             const int ex_base = kAuxTileNoiseFloor * WI_N_CHANNELS + WI_N_MODES;
+            const int amp_base = kAuxTileSpkAmp * WI_N_CHANNELS;
             const int unstim_base = kAuxScalars * WI_N_CHANNELS + 64;
             const float pc_w = (d_pulse_count != nullptr)
                 ? sanitize_float(d_pulse_count[0], 0.0f, 100000.0f, 0.0f)
                 : 0.0f;
-            const bool pre_stim = (pc_w < 0.5f) && (ssp_after > kTrainGapResetSamples);
+            const bool pre_stim = (ssp_after > kTrainGapResetSamples) && (pc_w < 18.0f);
+            const bool bypass_g = (abl_no_cal_guard != 0);
+            const bool initial_pre_cal = pre_stim && (c_cnt_pre < 4.0f);
+            const float req_unstim = 35.0f;
+            const float z_lfp_lim = pre_stim ? 0.25f : 0.10f;
             if (tid < active_modes) {
                 const float e0 = d_aux_buf[ex_base + tid];
                 const int z0 = ((tid / WI_MODE_W) / 2) * WI_HEAT_W + ((tid % WI_MODE_W) / 2);
-                const bool z0_calm = (z0 < WI_N_HEAT_ZONES) ? (s_zone_lfp_coh[z0] < 0.12f) : true;
-                const bool m0_unstim = (pre_stim || (d_aux_buf[unstim_base + tid] >= 35.0f)) && z0_calm && (r0 < 32.0f);
+                const bool z0_calm = bypass_g || ((z0 < WI_N_HEAT_ZONES) ? (s_zone_lfp_coh[z0] < z_lfp_lim) : true);
+                const bool m0_rate_ok = bypass_g || initial_pre_cal || (r0 < 32.0f);
+                const bool m0_unstim = (pre_stim || (d_aux_buf[unstim_base + tid] >= req_unstim)) && z0_calm && m0_rate_ok;
                 if (e0 >= 0.0f && m0_unstim) {
                     const float e0_s = sanitize_float(e0, 0.0f, 1e6f, 0.0f);
+                    const float a0_s = sanitize_float(d_aux_buf[amp_base + tid], 55.0f, 195.0f, kRefOmpSpkAmpUv);
                     ex_acc += e0_s;
                     ex_acc2 += e0_s * e0_s;
+                    rate_acc += r0;
+                    rate_acc2 += r0 * r0;
+                    amp_acc += a0_s;
                     ex_valid += 1.0f;
                 }
             }
@@ -1665,18 +1819,26 @@ __global__ void stage1_sync_and_stats_kernel(
                 const int m1 = tid + 32;
                 const float e1 = d_aux_buf[ex_base + m1];
                 const int z1 = ((m1 / WI_MODE_W) / 2) * WI_HEAT_W + ((m1 % WI_MODE_W) / 2);
-                const bool z1_calm = (z1 < WI_N_HEAT_ZONES) ? (s_zone_lfp_coh[z1] < 0.12f) : true;
-                const bool m1_unstim = (pre_stim || (d_aux_buf[unstim_base + m1] >= 35.0f)) && z1_calm && (r1 < 32.0f);
+                const bool z1_calm = bypass_g || ((z1 < WI_N_HEAT_ZONES) ? (s_zone_lfp_coh[z1] < z_lfp_lim) : true);
+                const bool m1_rate_ok = bypass_g || initial_pre_cal || (r1 < 32.0f);
+                const bool m1_unstim = (pre_stim || (d_aux_buf[unstim_base + m1] >= req_unstim)) && z1_calm && m1_rate_ok;
                 if (e1 >= 0.0f && m1_unstim) {
                     const float e1_s = sanitize_float(e1, 0.0f, 1e6f, 0.0f);
+                    const float a1_s = sanitize_float(d_aux_buf[amp_base + m1], 55.0f, 195.0f, kRefOmpSpkAmpUv);
                     ex_acc += e1_s;
                     ex_acc2 += e1_s * e1_s;
+                    rate_acc += r1;
+                    rate_acc2 += r1 * r1;
+                    amp_acc += a1_s;
                     ex_valid += 1.0f;
                 }
             }
         }
         const float ex_sum = warp_reduce_sum(ex_acc);
         const float ex_sum2 = warp_reduce_sum(ex_acc2);
+        const float rate_cal_sum = warp_reduce_sum(rate_acc);
+        const float rate_cal_sum2 = warp_reduce_sum(rate_acc2);
+        const float amp_sum = warp_reduce_sum(amp_acc);
         const float ex_cnt = warp_reduce_sum(ex_valid);
 
         const float zs = (tid < WI_N_HEAT_ZONES) ? s_zone_sync[tid] : 0.0f;
@@ -1708,21 +1870,40 @@ __global__ void stage1_sync_and_stats_kernel(
             d_global_stats[1] = sanitize_float(global_sync, 0.0f, 1.0f, 0.0f);
 
             // Unsupervised online quiet-baseline MUA calibration (strictly artifact-free quiet
-            // windows gated by density-invariant LFP coherence < 0.10, spatial CV <= 0.50,
-            // and temporal stationarity streak >= 10; never compile-time WI_N_NEURONS).
+            // windows gated by density-invariant LFP coherence < 0.10 post-stim (< 0.25 rest),
+            // global sync < 0.15 post-stim (< 0.25 rest), smoothed-rate spatial CV <= 0.50
+            // post-stim (<= 0.65 rest), raw ex_slot sanity CV <= 3.0, and strict cycle-calm
+            // temporal stationarity streak >= 8 pre-stim / >= 25 post-stim; never inspects WI_N_NEURONS).
             if (d_aux_buf != nullptr) {
                 const int sc_base = kAuxScalars * WI_N_CHANNELS;
+                auto reset_streak = [&]() {
+                    d_aux_buf[sc_base + 5] = 0.0f;
+                    d_aux_buf[sc_base + 6] = 0.0f;
+                    d_aux_buf[sc_base + 7] = 0.0f;
+                };
                 const float warm = sanitize_float(d_aux_buf[sc_base + 1], 0.0f, 10000.0f, 0.0f);
                 const float pc_cal = (d_pulse_count != nullptr)
                     ? sanitize_float(d_pulse_count[0], 0.0f, 100000.0f, 0.0f)
                     : 0.0f;
                 const bool listen_tick = (ssp_after > WI_CAUSAL_ERAASR_LEN);
-                const bool artifact_free_slot =
-                    (pc_cal < 0.5f && ssp_after > kTrainGapResetSamples)
-                    || (pc_cal >= 6.0f && ssp_after >= 160);
-                if (listen_tick && warm < kCalWarmupListenTicks) {
+                const bool pre_stim_cal = (ssp_after > kTrainGapResetSamples) && (pc_cal < 18.0f);
+                const bool artifact_free_slot = pre_stim_cal || (pc_cal >= 6.0f && ssp_after >= 160);
+                const bool bypass_g = (abl_no_cal_guard != 0);
+
+                if (!bypass_g && ssp_after == WI_SAMPLES_PER_TICK && pc_cal >= 0.5f && pc_cal < 6.0f) {
+                    reset_streak();
+                }
+
+                const float sync_lim = pre_stim_cal ? 0.25f : 0.15f;
+                const float lfp_lim = pre_stim_cal ? 0.25f : 0.10f;
+                if (warm < kCalWarmupListenTicks) {
                     d_aux_buf[sc_base + 1] = warm + 1.0f;
-                } else if (artifact_free_slot && ex_cnt >= 24.0f && global_lfp_coh < 0.10f) {
+                    if (!bypass_g && listen_tick && (global_lfp_coh >= lfp_lim || global_sync >= sync_lim)) {
+                        reset_streak();
+                    }
+                } else if (!bypass_g && listen_tick && (global_lfp_coh >= lfp_lim || global_sync >= sync_lim)) {
+                    reset_streak();
+                } else if (artifact_free_slot && ex_cnt >= 24.0f && (bypass_g || global_lfp_coh < lfp_lim)) {
                     float c_cnt = sanitize_float(d_aux_buf[sc_base + 2], 0.0f, 1000.0f, 0.0f);
                     float c_sum = sanitize_float(d_aux_buf[sc_base + 3], 0.0f, 1e9f, 0.0f);
                     float cur_base = sanitize_float(
@@ -1730,41 +1911,85 @@ __global__ void stage1_sync_and_stats_kernel(
                     );
                     float prev_cand_ex = sanitize_float(d_aux_buf[sc_base + 5], 0.0f, 1e6f, 0.0f);
                     float stable_streak = sanitize_float(d_aux_buf[sc_base + 6], 0.0f, 1000.0f, 0.0f);
+                    const float prev_cycle_calm = sanitize_float(d_aux_buf[sc_base + 7], 0.0f, 1.0f, 0.0f);
+                    const float last_cal_ssp = sanitize_float(d_aux_buf[sc_base + 8], 0.0f, 1e7f, 0.0f);
+                    const float ssp_f = static_cast<float>(ssp_after);
+
+                    if (!bypass_g) {
+                        const bool fresh_seed = (stable_streak < 0.5f);
+                        const bool intra_seq = (fabsf(ssp_f - (last_cal_ssp + static_cast<float>(WI_SAMPLES_PER_TICK))) < 0.5f);
+                        const bool cross_cycle_seq = (ssp_after == 160 && last_cal_ssp >= 160.0f && prev_cycle_calm > 0.5f);
+                        const bool pre_stim_seq = (pre_stim_cal && ssp_after == kNoRecentPulseSamples
+                                                   && last_cal_ssp >= static_cast<float>(kNoRecentPulseSamples - 1));
+                        if (!(fresh_seed || intra_seq || cross_cycle_seq || pre_stim_seq)) {
+                            stable_streak = 0.0f;
+                            prev_cand_ex = 0.0f;
+                        }
+                    }
+
                     const float frame_ex_mean = ex_sum / ex_cnt;
                     const float frame_var = fmaxf(0.0f, (ex_sum2 / ex_cnt) - frame_ex_mean * frame_ex_mean);
-                    const bool cv_ok = (frame_var <= 0.25f * frame_ex_mean * frame_ex_mean);
+                    const float rate_mean = rate_cal_sum / ex_cnt;
+                    const float rate_var = fmaxf(0.0f, (rate_cal_sum2 / ex_cnt) - rate_mean * rate_mean);
+                    // Smoothed-rate CV <= 0.50 blocks focal bursts while admitting unbiased peaks/troughs
+                    // across 16k-82k+; raw ex_slot CV <= 3.0 serves as catastrophic-outlier guard.
+                    // Relaxed CV <= 0.65 during u=0 rest avoids trough censoring; strict CV <= 0.50 post-stim.
+                    const float rate_cv2_lim = pre_stim_cal ? 0.4225f : 0.25f;
+                    const bool rate_cv_ok = bypass_g || (rate_var <= rate_cv2_lim * rate_mean * rate_mean);
+                    const bool cv_ok = bypass_g || (rate_cv_ok && (frame_var <= 9.0f * frame_ex_mean * frame_ex_mean));
                     if (!cv_ok || frame_ex_mean < kMinValidCalExcessPow) {
-                        d_aux_buf[sc_base + 6] = 0.0f;
+                        reset_streak();
                     } else {
+                        const float step_lo = pre_stim_cal ? 0.50f : 0.65f;
+                        const float step_hi = pre_stim_cal ? 2.00f : 1.54f;
                         if (prev_cand_ex > 1.0f &&
-                            frame_ex_mean >= 0.78f * prev_cand_ex &&
-                            frame_ex_mean <= 1.28f * prev_cand_ex) {
+                            frame_ex_mean >= step_lo * prev_cand_ex &&
+                            frame_ex_mean <= step_hi * prev_cand_ex) {
                             stable_streak = fminf(stable_streak + 1.0f, 1000.0f);
                             prev_cand_ex = 0.70f * prev_cand_ex + 0.30f * frame_ex_mean;
                         } else {
-                            stable_streak = 0.0f;
+                            stable_streak = 1.0f; // Seed frame counts as frame 1 so >=10 fires on exact frame 10
                             prev_cand_ex = frame_ex_mean;
                         }
                         d_aux_buf[sc_base + 5] = sanitize_float(prev_cand_ex, 0.0f, 1e6f, 0.0f);
                         d_aux_buf[sc_base + 6] = stable_streak;
+                        d_aux_buf[sc_base + 7] = 1.0f;
+                        d_aux_buf[sc_base + 8] = ssp_f;
 
-                        if (stable_streak >= 10.0f && c_cnt < kCalWindowTicks) {
-                            const bool accept = (c_cnt < 4.0f)
-                                || (frame_ex_mean >= 0.50f * cur_base && frame_ex_mean <= 2.00f * cur_base);
+                        const float req_streak = pre_stim_cal ? 8.0f : 25.0f;
+                        if ((bypass_g || stable_streak >= req_streak) && c_cnt < kCalWindowTicks) {
+                            const bool inst_rate_ok = bypass_g || pre_stim_cal
+                                || ((c_cnt < 4.0f)
+                                    ? (frame_ex_mean < 1800.0f)
+                                    : (((frame_ex_mean / cur_base) * kNominalRestRateHz) < 20.0f));
+                            const bool accept = inst_rate_ok && ((c_cnt < 4.0f)
+                                || (frame_ex_mean >= 0.45f * cur_base && frame_ex_mean <= 2.20f * cur_base));
                             if (accept) {
                                 c_sum += frame_ex_mean;
                                 c_cnt += 1.0f;
                                 cur_base = sanitize_float(
                                     c_sum / c_cnt, kMinBaseExcessPow, kMaxBaseExcessPow, kInitBaseExcessPow
                                 );
+                                const float frame_spk_amp = sanitize_float(
+                                    amp_sum / ex_cnt, 55.0f, 195.0f, kRefOmpSpkAmpUv
+                                );
+                                float base_spk_amp = sanitize_float(
+                                    d_aux_buf[sc_base + 9], 55.0f, 195.0f, kRefOmpSpkAmpUv
+                                );
+                                base_spk_amp = (c_cnt <= 1.5f)
+                                    ? frame_spk_amp
+                                    : (((c_cnt - 1.0f) * base_spk_amp + frame_spk_amp) / c_cnt);
                                 d_aux_buf[sc_base + 2] = c_cnt;
                                 d_aux_buf[sc_base + 3] = c_sum;
                                 d_aux_buf[sc_base + 4] = cur_base;
+                                d_aux_buf[sc_base + 9] = sanitize_float(
+                                    base_spk_amp, 55.0f, 195.0f, kRefOmpSpkAmpUv
+                                );
                             }
                         }
                     }
-                } else if (listen_tick && (global_lfp_coh >= 0.10f || (artifact_free_slot && ex_cnt < 24.0f))) {
-                    d_aux_buf[sc_base + 6] = 0.0f;
+                } else if (!bypass_g && artifact_free_slot && ex_cnt < 24.0f) {
+                    reset_streak();
                 }
             }
         }
@@ -1775,6 +2000,12 @@ __global__ void stage1_sync_and_stats_kernel(
 
 void Stage1Demixer::init(uint32_t seed, int32_t active_channels, cudaStream_t stream) {
     destroy();
+
+    const char* env_abl = std::getenv("WRITEIN_ABL_NO_S1_CAL_GUARD");
+    g_abl_no_s1_cal_guard.store(
+        (env_abl != nullptr && env_abl[0] != '\0' && env_abl[0] != '0') ? 1 : 0,
+        std::memory_order_relaxed
+    );
 
     if (active_channels < 1) active_channels = 1;
     if (active_channels > WI_N_CHANNELS) active_channels = WI_N_CHANNELS;
@@ -1924,6 +2155,7 @@ void Stage1Demixer::enqueue_step(
         d_pulse_tpl_var,
         active_ch,
         is_zap_slot,
+        g_abl_no_s1_cal_guard.load(std::memory_order_relaxed),
         d_mode_sync,
         d_global_stats
     );

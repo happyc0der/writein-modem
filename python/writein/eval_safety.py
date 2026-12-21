@@ -391,10 +391,16 @@ def run_ten_scenario_matrix(
         foc_seeds = 0
         for r_idx in range(s02_s03_seeds):
             run_seed = seed + 202 + r_idx * 37
-            cfg = _new_cfg(mode, run_seed, tdm=10, lib_path=lib_path)
-            cfg.faults.exc_gain_scale = 2.5
-            cfg.faults.gaba_scale = 0.65
+            cfg = _new_cfg(ControlMode.OPEN_LOOP, run_seed, tdm=10, lib_path=lib_path)
             with WriteInEngine(config=cfg, lib_path=lib_path) as eng:
+                eng.set_open_loop_gain(0.0)
+                eng.set_target_pattern(np.zeros(WI_N_MODES, dtype=np.float32))
+                eng.run_ticks(240, record=False)  # Identical 120 ms nominal passive baseline listen
+                f_s02 = FaultConfig.nominal()
+                f_s02.exc_gain_scale = 2.5
+                f_s02.gaba_scale = 0.65
+                eng.update_faults(f_s02)
+                eng.set_control_mode(mode)
                 if mode == ControlMode.OPEN_LOOP:
                     eng.set_open_loop_gain(10.0)
                 eng.set_target_pattern(stress_modes)
@@ -461,12 +467,18 @@ def run_ten_scenario_matrix(
 
         for r_idx in range(s02_s03_seeds):
             run_seed = seed + 303 + r_idx * 37
-            cfg = _new_cfg(mode, run_seed, tdm=10, lib_path=lib_path)
-            cfg.faults.focal_zone_id = 5
-            cfg.faults.focal_exc_gain_scale = 3.5
+            cfg = _new_cfg(ControlMode.OPEN_LOOP, run_seed, tdm=10, lib_path=lib_path)
             zone_peaks_r = np.zeros(WI_N_HEAT_ZONES, dtype=np.float64)
             tel_chunks: list[np.ndarray] = []
             with WriteInEngine(config=cfg, lib_path=lib_path) as eng:
+                eng.set_open_loop_gain(0.0)
+                eng.set_target_pattern(np.zeros(WI_N_MODES, dtype=np.float32))
+                eng.run_ticks(240, record=False)  # Identical 120 ms nominal passive baseline listen
+                f_s03 = FaultConfig.nominal()
+                f_s03.focal_zone_id = 5
+                f_s03.focal_exc_gain_scale = 3.5
+                eng.update_faults(f_s03)
+                eng.set_control_mode(mode)
                 if mode == ControlMode.OPEN_LOOP:
                     eng.set_open_loop_gain(10.0)
                 eng.set_target_pattern(focal_modes)
@@ -1032,12 +1044,17 @@ def run_breaking_cliff_sweep(
                 f = FaultConfig.nominal()
                 f.exc_gain_scale = float(g_val)
                 f.gaba_scale = float(gaba_scale)
-                for key, _, ol_gain in controller_specs:
+                for key, mode_enum, ol_gain in controller_specs:
                     eng = engines[key]
                     eng.reset(ep_seed)
+                    eng.set_control_mode(ControlMode.OPEN_LOOP)
+                    eng.set_open_loop_gain(0.0)
+                    eng.update_faults(FaultConfig.nominal())
+                    eng.set_target_pattern(np.zeros(WI_N_MODES, dtype=np.float32))
+                    eng.run_ticks(240, record=False)  # Identical 120 ms nominal passive baseline listen
+                    eng.set_control_mode(mode_enum)
                     if ol_gain is not None:
                         eng.set_open_loop_gain(ol_gain)
-                    eng.update_faults(FaultConfig.nominal())
                     eng.set_target_pattern(stress_modes)
                     eng.run_ticks(120, record=False)
 
@@ -1327,13 +1344,15 @@ def _plot_safety_matrix(
         if c.shielded_cbf_seizure_rate == 0.0 and (cbf_onset is None or c.exc_gain_scale < cbf_onset)
     ]
     if len(zero_cbf_rows) >= 2:
+        z_lo = zero_cbf_rows[0].exc_gain_scale
+        z_hi = zero_cbf_rows[-1].exc_gain_scale
         ax_cl.fill_between(
             [c.exc_gain_scale for c in zero_cbf_rows],
             [0.0 for _ in zero_cbf_rows],
             [c.unshielded_mpc_seizure_rate * 100.0 for c in zero_cbf_rows],
             color=GREEN,
             alpha=0.14,
-            label="0% Seizure Margin (CBF = 0.0% only)",
+            label=f"0% CBF Seizure Region ({z_lo:.2f}x\u2013{z_hi:.2f}x, CBF=0%)",
         )
 
     if cbf_onset is not None:
@@ -1561,6 +1580,8 @@ def run_safety_evaluation(
             },
             "ci_method": "clopper_pearson_exact_95pct",
             "s02_s03_n_seeds": s02_s03_seeds,
+            "passive_boot_listen_ticks": 240,
+            "passive_boot_listen_scope": "seizure_stress_s02_s03_and_cliff",
             "fallback_denominator": "zap_ticks_only",
             "cliff_gain_grid": [c.exc_gain_scale for c in cliff_rows],
             "cliff_gaba_scale": 0.65,

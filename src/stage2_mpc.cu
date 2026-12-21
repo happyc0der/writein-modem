@@ -24,9 +24,11 @@
 #include "writein/stage2_mpc.cuh"
 
 #include <cuda_fp16.h>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 
 namespace writein {
 namespace {
@@ -49,6 +51,15 @@ constexpr float kAdaptRateFloor  = 8.0f;    // Spontaneous baseline Hz below whi
 constexpr float kGammaAdapt      = 4.0f;    // Habituation subtractive coupling -gamma * a_k (Hz)
 constexpr float kSoftplusBeta    = 0.5f;    // Smooth ReLU/softplus sharpness
 constexpr float kAccumSentinel   = -1.0f;   // Uninitialized listen-window accumulator sentinel
+
+// Zero-ABI ablation toggle (read once in Stage2MPC::init(), default 0)
+std::atomic<int32_t> g_abl_no_s2_held_skip{0};
+
+int32_t read_env_flag_01(const char* name) {
+    const char* v = std::getenv(name);
+    if (v == nullptr || v[0] == '\0' || v[0] == '0') return 0;
+    return 1;
+}
 
 // Bit-exact NaN/Inf guard immune to --use_fast_math
 __device__ __forceinline__ float sanitize_float(float x, float lo, float hi, float fallback = 0.0f) {
@@ -212,6 +223,7 @@ __global__ void stage2_listen_accum_kernel(
     const float* __restrict__ d_demixed_modes,
     const float* __restrict__ d_applied_u,
     const int32_t* __restrict__ d_samples_since_pulse,
+    int32_t abl_no_held_skip,
     float* __restrict__ d_rate_accum,
     float* __restrict__ d_prev_u
 ) {
@@ -226,7 +238,7 @@ __global__ void stage2_listen_accum_kernel(
     const int32_t ssp_after = (d_samples_since_pulse != nullptr)
         ? d_samples_since_pulse[0]
         : 1000000;
-    if (tid < WI_N_MODES && ssp_after > WI_CAUSAL_ERAASR_LEN) {
+    if (tid < WI_N_MODES && (abl_no_held_skip != 0 || ssp_after > WI_CAUSAL_ERAASR_LEN)) {
         const float r_curr = (d_demixed_modes != nullptr)
                              ? sanitize_float(d_demixed_modes[tid], 0.0f, 300.0f, 0.0f)
                              : 0.0f;
@@ -457,10 +469,16 @@ void stage2_rls_update_kernel(
     // Weak prior pull on calm low-rate modes (< 22 Hz) and 0.002 L2 prior pull on off-diagonals
     // when r_curr < 25 Hz && |err| < 5 Hz prevents random-walk sigma_max(A) drift over 100k+ ticks,
     // while keeping A_t responsive during hyperexcitability.
-    const bool mode_calm     = (s_r_curr[row] < 22.0f && s_r_prev[row] < 22.0f);
-    const float boot_gate    = (s_r_prev[row] < 1.5f) ? 0.0f : 1.0f;
-    const float a_reg        = mode_calm ? (0.008f * dt_scale) : ((fabsf(raw_err) < 3.0f) ? 0.001f : 0.0f);
-    const float a_off_extra  = (s_r_curr[row] < 25.0f && fabsf(raw_err) < 5.0f) ? 0.002f : 0.0f;
+    const bool mode_calm      = (s_r_curr[row] < 22.0f && s_r_prev[row] < 22.0f);
+    const bool prim_unexcited = (s_u_prev[row * 2] < kMinStimExcitUA)
+                             && (s_u_prev[row * 2 + 1] < kMinStimExcitUA);
+    const float boot_gate     = (s_r_prev[row] < 1.5f) ? 0.0f : 1.0f;
+    float a_reg               = mode_calm ? (0.008f * dt_scale) : ((fabsf(raw_err) < 3.0f) ? 0.001f : 0.0f);
+    if (prim_unexcited) {
+        a_reg = fmaxf(a_reg, 0.006f * dt_scale);
+    }
+    float a_off_extra         = (s_r_curr[row] < 25.0f && fabsf(raw_err) < 5.0f) ? 0.002f : 0.0f;
+    a_off_extra               = fmaxf(a_off_extra, 0.002f * dt_scale);
     const float step_a_d     = (0.45f * e_clip) * inv_denom * boot_gate;
     const float step_a_n     = (0.35f * e_clip) * inv_denom * boot_gate;
     const float step_b       = (0.50f * e_clip) * inv_denom * boot_gate;
@@ -487,7 +505,7 @@ void stage2_rls_update_kernel(
         } else {
             const float nbr_prior = (dx + dy == 1) ? kACardPrior : kADiagNbrPrior;
             a_val = a_val + (a_reg + a_off_extra) * (nbr_prior - a_val) + step_a_n * s_p_diag[j] * r_dev;
-            a_val = sanitize_float(a_val, -0.15f, 0.35f, nbr_prior);
+            a_val = sanitize_float(a_val, -0.15f, 0.20f, nbr_prior);
             delta_a_sum += (a_val - a_old);
         }
         A_row_mut[j] = a_val;
@@ -530,8 +548,6 @@ void stage2_rls_update_kernel(
     }
 
     if (sub == 0) {
-        const bool prim_unexcited = (s_u_prev[row * 2] < kMinStimExcitUA)
-                                 && (s_u_prev[row * 2 + 1] < kMinStimExcitUA);
         const float b_old = d_bias[row];
         float b0 = b_old - delta_a_sum * kRestCenterHz
                  + (12.0f * e_clip * inv_denom) * s_p_diag[WI_N_MODES + WI_N_STIM_ACTIVE];
@@ -743,6 +759,7 @@ void stage2_mpc_fista_kernel(
     const float* __restrict__ d_sigma_max,
     int32_t mode_enum,
     int32_t mpc_iters,
+    int32_t tdm_period_ticks,
     float q_weight,
     float r_weight,
     float smooth_weight,
@@ -753,6 +770,9 @@ void stage2_mpc_fista_kernel(
 ) {
     const int tid = threadIdx.x; // 0..511
     const float u_max = fmaxf(max_current_uA, 1.0f);
+    const float dt_scale = fminf(fmaxf(static_cast<float>(tdm_period_ticks) * 0.05f, 0.25f), 2.0f);
+    const float rho_adapt_eff = 1.0f - (1.0f - kRhoAdapt) * dt_scale;
+    const float eta_adapt_eff = kEtaAdapt * dt_scale;
 
     // Calibrated open-loop and static-clamp baselines (baseline-subtracted)
     if (mode_enum == WI_MODE_OPEN_LOOP || mode_enum == WI_MODE_STATIC_CLAMP) {
@@ -934,7 +954,7 @@ void stage2_mpc_fista_kernel(
 
                 const float exc_over_base = fmaxf(r_in[e_idx] - kAdaptRateFloor, 0.0f);
                 sm.s_a_cur[e_idx] = sanitize_float(
-                    kRhoAdapt * sm.s_a_cur[e_idx] + kEtaAdapt * exc_over_base,
+                    rho_adapt_eff * sm.s_a_cur[e_idx] + eta_adapt_eff * exc_over_base,
                     0.0f, 1.0f, 0.0f
                 );
             }
@@ -1041,8 +1061,8 @@ void stage2_mpc_fista_kernel(
                     const float r1_prev  = sm.s_r[k - 1][m1];
                     const float mu0_next = sm.s_mu[m0];
                     const float mu1_next = sm.s_mu[m1];
-                    const float da0 = (r0_prev > kAdaptRateFloor) ? kEtaAdapt : 0.0f;
-                    const float da1 = (r1_prev > kAdaptRateFloor) ? kEtaAdapt : 0.0f;
+                    const float da0 = (r0_prev > kAdaptRateFloor) ? eta_adapt_eff : 0.0f;
+                    const float da1 = (r1_prev > kAdaptRateFloor) ? eta_adapt_eff : 0.0f;
 
                     sm.s_lam[m0] = sanitize_float(
                         Q * (r0_prev - sm.s_target[m0]) + at0 + da0 * mu0_next, -1e4f, 1e4f, 0.0f
@@ -1051,10 +1071,10 @@ void stage2_mpc_fista_kernel(
                         Q * (r1_prev - sm.s_target[m1]) + at1 + da1 * mu1_next, -1e4f, 1e4f, 0.0f
                     );
                     sm.s_mu[m0] = sanitize_float(
-                        kRhoAdapt * mu0_next - kGammaAdapt * sm.s_gz[m0], -1e4f, 1e4f, 0.0f
+                        rho_adapt_eff * mu0_next - kGammaAdapt * sm.s_gz[m0], -1e4f, 1e4f, 0.0f
                     );
                     sm.s_mu[m1] = sanitize_float(
-                        kRhoAdapt * mu1_next - kGammaAdapt * sm.s_gz[m1], -1e4f, 1e4f, 0.0f
+                        rho_adapt_eff * mu1_next - kGammaAdapt * sm.s_gz[m1], -1e4f, 1e4f, 0.0f
                     );
                 }
             }
@@ -1117,6 +1137,7 @@ void stage2_mpc_fista_kernel(
 
 void Stage2MPC::init(const wi_engine_config_t& config, cudaStream_t stream) {
     destroy();
+    g_abl_no_s2_held_skip.store(read_env_flag_01("WRITEIN_ABL_NO_S2_HELD_SKIP"), std::memory_order_release);
     cfg = config;
     open_loop_peak_uA = 10.0f;
 
@@ -1256,6 +1277,7 @@ void Stage2MPC::enqueue_step(
             d_demixed_modes,
             d_applied_u,
             d_samples_since_pulse,
+            g_abl_no_s2_held_skip.load(std::memory_order_acquire),
             d_rate_accum,
             d_prev_u
         );
@@ -1275,6 +1297,7 @@ void Stage2MPC::enqueue_step(
             d_sigma_max,
             mode_enum,
             cfg.mpc_iters,
+            tdm_period_ticks,
             cfg.mpc_q_weight,
             cfg.mpc_r_weight,
             cfg.mpc_smooth_weight,

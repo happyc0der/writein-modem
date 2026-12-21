@@ -1,0 +1,6 @@
+{
+  "gpu_name": "NVIDIA L4",
+  "compute_cap": "8.9",
+  "sm_arch": "89",
+  "gpu_slug": "l4"
+}

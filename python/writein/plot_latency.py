@@ -560,7 +560,9 @@ def plot_latency_dashboard(
     s2_work_kb = float(port["stage2_working_sram_bytes"]) / 1024.0
     s3_state_kb = float(port["stage3_sram_bytes"]) / 1024.0
     s3_work_kb = float(port["stage3_working_sram_bytes"]) / 1024.0
-    tot_kb = float(port["total_combined_sram_bytes"]) / 1024.0
+    rb_bytes = int(port.get("rollback_snapshot_sram_bytes", summary.get("rollback_snapshot_sram_bytes", 0)))
+    tot_bytes = int(port["total_combined_sram_bytes"]) + rb_bytes
+    tot_kb = float(tot_bytes) / 1024.0
     heap_allocs = int(port["hot_loop_heap_allocs"])
 
     sram_labels = [
@@ -600,8 +602,9 @@ def plot_latency_dashboard(
     ax.set_ylim(-0.35, 4.70)
     ax.set_xlim(0.0, 1680.0)
     ax.set_xlabel(f"Static Controller Memory Footprint (KB = 1,024 B)  [{heap_allocs} Hot-Loop Heap Allocs]")
+    rb_note = f", incl. {rb_bytes:,} B rollback" if rb_bytes > 0 else ""
     ax.set_title(
-        f"Embedded Portability & SRAM Sizing (Total = {tot_kb:,.0f} KB)\n"
+        f"Embedded Portability & SRAM Sizing (Total = {tot_kb:,.1f} KB{rb_note})\n"
         f"1-Core CPU: 7a QP p50={cpu_7a_p50:.0f} us (p99.9={cpu_7a_p999:.0f} us) | "
         f"7b 5-Layer p50={cpu_7b_p50:.0f} us (p99.9={cpu_7b_p999:.0f} us, {cpu_fb} FB)",
         fontsize=8.8,

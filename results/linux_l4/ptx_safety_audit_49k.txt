@@ -1,0 +1,32 @@
+writein-modem v7-final Linux CUDA Strict IEEE-754 PTX Safety Audit (N=49152)
+GPU: NVIDIA L4 (compute_cap=8.9, arch=sm_89)
+Build dir: build_49k
+Build warnings: 0
+Spill reports: 54 | Non-zero spills: 0 []
+Stack frame reports: 27 | Non-zero stack frames: 0 []
+
+=== nvcc -ptx src/stage3_cbf.cu (N=49152, sm_89) ===
+  total_ptx_lines : 19081
+  .ftz_count      : 0
+  .approx_count   : 0
+  status          : PASS
+
+=== cuobjdump build_49k/stage3_cbf.cu.o ===
+  total_ptx_lines : 28088
+  .ftz_count      : 0
+  .approx_count   : 0
+  status          : PASS
+
+=== nvcc -ptx src/pipeline_graph.cu (N=49152, sm_89) ===
+  total_ptx_lines : 999
+  .ftz_count      : 0
+  .approx_count   : 0
+  status          : PASS
+
+=== cuobjdump build_49k/pipeline_graph.cu.o ===
+  total_ptx_lines : 1572
+  .ftz_count      : 0
+  .approx_count   : 0
+  status          : PASS
+
+OVERALL_PTX_AUDIT: PASS

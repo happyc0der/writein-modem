@@ -153,6 +153,15 @@ class DatasetBenchmarkResult:
     offline_eraasr_blank1_in_train_f1: float | None = None
     offline_eraasr_unspiked_quiet_fp_hz_ch: float | None = None
     offline_eraasr_unspiked_in_train_fp_hz_ch: float | None = None
+    offline_eraasr_omp_spike_precision: float | None = None
+    offline_eraasr_omp_spike_recall: float | None = None
+    offline_eraasr_omp_spike_f1: float | None = None
+    offline_eraasr_omp_in_train_precision: float | None = None
+    offline_eraasr_omp_in_train_recall: float | None = None
+    offline_eraasr_omp_in_train_f1: float | None = None
+    offline_eraasr_omp_quiet_f1: float | None = None
+    offline_eraasr_omp_unspiked_quiet_fp_hz_ch: float | None = None
+    offline_eraasr_omp_unspiked_in_train_fp_hz_ch: float | None = None
     offline_eraasr_single_ch_spike_survival_mean_pct: float | None = None
     offline_eraasr_single_ch_spike_survival_min_pct: float | None = None
     offline_eraasr_single_ch_spike_survival_ch10_pct: float | None = None
@@ -219,6 +228,7 @@ def inject_hybrid_icms_and_spikes(
     spike_rate_hz: float = 18.0,
     adc_lsb_uV: float = 0.25,
     adc_clip_int16: int = 32000,
+    n_trials: int = 1,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Overlay multi-rank (rank=6) heterogeneous nonlinear ICMS artifacts and ground-truth spikes.
 
@@ -257,7 +267,18 @@ def inject_hybrid_icms_and_spikes(
 
     # 2. Multi-rank (rank=6) heterogeneous RC + nonlinear op-amp ICMS artifact
     stim_mask = np.zeros(n_ticks, dtype=np.int32)
-    stim_mask[::tdm_period_ticks] = 1
+    if n_trials > 1 and n_ticks >= n_trials * 100:
+        trial_len = n_ticks // n_trials
+        # Keep silent gap >= 65 ticks (>32.5 ms > 30 ms train-reset threshold) between trials
+        gap_ticks = max(70, (trial_len * 2) // 5)
+        pre_pad = 10
+        train_span = max(tdm_period_ticks * 3, trial_len - gap_ticks - pre_pad)
+        for ti in range(n_trials):
+            t0 = ti * trial_len + pre_pad
+            t1 = min(t0 + train_span, (ti + 1) * trial_len)
+            stim_mask[t0:t1:tdm_period_ticks] = 1
+    else:
+        stim_mask[::tdm_period_ticks] = 1
     pulse_ticks = np.nonzero(stim_mask)[0]
 
     if n_ch == WI_N_CHANNELS:
@@ -431,15 +452,18 @@ def load_neuralink_n1_dataset(
         base_noise *= 16.0 / (np.std(base_noise) + 1e-6)
         source_label = "synthetic_1024ch_n1_shaped_0_real_bytes_http_404"
 
+    n_trials_gen = 10 if n_ticks >= 1000 else max(1, n_ticks // 200)
     raw_int16, stim_mask, gt_spikes, artifact_only = inject_hybrid_icms_and_spikes(
         base_noise,
         tdm_period_ticks=WI_TDM_PERIOD_TICKS,
         seed=seed + 1,
+        n_trials=n_trials_gen,
     )
     unspiked_int16 = np.clip(np.round((base_noise + artifact_only) / 0.25), -32000, 32000).astype(np.int16)
     prov["unspiked_raw_int16"] = unspiked_int16
-    prov["trial_len_ticks"] = n_ticks
-    prov["n_trials_loaded"] = 1
+    prov["trial_len_ticks"] = (n_ticks // n_trials_gen) if n_trials_gen > 1 else n_ticks
+    prov["n_trials_loaded"] = n_trials_gen
+    prov["pulse_onsets_samples"] = [int(pt * WI_SAMPLES_PER_TICK) for pt in np.nonzero(stim_mask > 0)[0]]
     return raw_int16, stim_mask, gt_spikes, artifact_only, source_label, prov
 
 
@@ -1040,6 +1064,186 @@ def compute_blanked_fraction_post_pulse(
     return float(np.mean(abs_lsb > _SAT_KNEE_LSB))
 
 
+def _init_omp_templates_mirror(n_channels: int, seed: int = 20261215) -> np.ndarray:
+    """Replicate stage1_init_templates_kernel (16-tap asymmetric unit-norm templates) exactly."""
+    base = np.array(
+        [
+            0.00,  0.00,  0.00,  0.00,
+            0.00,  0.01,  0.02,  0.04,
+            0.08,  0.14, -0.08, -0.58,
+            -1.00, -0.34,  0.42,  0.29,
+        ],
+        dtype=np.float32,
+    )
+    ch = np.arange(n_channels, dtype=np.uint32)
+    rng = (np.uint32(seed) ^ ((ch + np.uint32(1)) * np.uint32(2654435761))).astype(np.uint32)
+    rng = np.where(rng == 0, np.uint32(1), rng)
+
+    def _xs32(s: np.ndarray) -> np.ndarray:
+        x = s.copy()
+        x ^= (x << np.uint32(13))
+        x ^= (x >> np.uint32(17))
+        x ^= (x << np.uint32(5))
+        return x
+
+    rng = _xs32(rng)
+    j_ahp = ((rng & np.uint32(0xFFFF)).astype(np.float32) / 65535.0 - 0.5) * 0.10
+    rng = _xs32(rng)
+    j_pre = ((rng & np.uint32(0xFFFF)).astype(np.float32) / 65535.0 - 0.5) * 0.06
+
+    tpl = np.broadcast_to(base, (n_channels, 16)).copy()
+    tpl[:, 14] += j_ahp
+    tpl[:, 15] += j_ahp
+    tpl[:, 10] += j_pre
+    tpl[:, 11] += j_pre
+    tpl -= tpl.mean(axis=1, keepdims=True)
+    tpl /= np.maximum(np.linalg.norm(tpl, axis=1, keepdims=True), 1e-4)
+    return tpl.astype(np.float32)
+
+
+def detect_spikes_omp_mirror(
+    clean_uV: np.ndarray,
+    stim_mask: np.ndarray,
+    *,
+    seed: int = 20261215,
+) -> np.ndarray:
+    """Vectorized mirror of stage1_tiled_omp_demix_kernel (2-pass 4-subgroup 16-tap OMP).
+
+    Applies the exact same tile geometry (4x4 spatial tiles on 1,024-ch; linear 16-ch slices
+    otherwise), lag-1..3 autocovariance sigma_MF noise floor, 10-shift matched filter (p=3..12),
+    and bounded neighbor-bleed subtraction so Offline ERAASR can be compared head-to-head
+    under the native Stage-1 OMP detector as well as the shared matched-filter detector.
+    """
+    n_samples, n_ch = clean_uV.shape
+    n_ticks = int(stim_mask.size)
+    tpl_all = _init_omp_templates_mirror(n_ch, seed=seed)
+    det = np.zeros((n_ticks, n_ch), dtype=np.float32)
+    full_grid = (n_ch == WI_N_CHANNELS)
+    k_ac1, k_ac2, k_ac3 = 0.51355, -0.25888, -0.46883
+
+    tiles: list[np.ndarray] = []
+    if full_grid:
+        for ty in range(8):
+            for tx in range(8):
+                gchs = [((ty * 4 + (c >> 2)) * 32 + (tx * 4 + (c & 3))) for c in range(16)]
+                tiles.append(np.asarray(gchs, dtype=np.int32))
+    else:
+        for base_ch in range(0, n_ch, 16):
+            end_ch = min(base_ch + 16, n_ch)
+            tiles.append(np.arange(base_ch, end_ch, dtype=np.int32))
+
+    # Pad 6 leading zeros matching d_ring_hist initialization at tick 0
+    padded = np.zeros((6 + n_ticks * WI_SAMPLES_PER_TICK, n_ch), dtype=np.float32)
+    copy_len = min(n_samples, n_ticks * WI_SAMPLES_PER_TICK)
+    padded[6 : 6 + copy_len, :] = clean_uV[:copy_len, :]
+
+    from numpy.lib.stride_tricks import sliding_window_view
+    win_all = sliding_window_view(padded, window_shape=16, axis=0)[::WI_SAMPLES_PER_TICK][:n_ticks]
+
+    shifts = np.arange(3, 13, dtype=np.int32)
+    is_zap = stim_mask > 0
+    noise_clip = np.where(is_zap, 60.0, 45.0).astype(np.float32)
+    max_sig = np.where(is_zap, 65.0, 32.0).astype(np.float32)
+    mult = np.where(is_zap, 6.5, 5.2).astype(np.float32)
+
+    for gchs in tiles:
+        m = int(gchs.size)
+        sig = win_all[:, gchs, :].copy()      # (T, m, 16)
+        tpl = tpl_all[gchs, :]                # (m, 16)
+
+        sc = np.clip(sig, -noise_clip[:, None, None], noise_clip[:, None, None])
+        mean_abs = np.mean(np.abs(sc), axis=(1, 2))
+        r0 = np.mean(sc * sc, axis=(1, 2))
+        r1 = np.mean(sc[:, :, :13] * sc[:, :, 1:14], axis=(1, 2))
+        r2 = np.mean(sc[:, :, :13] * sc[:, :, 2:15], axis=(1, 2))
+        r3 = np.mean(sc[:, :, :13] * sc[:, :, 3:16], axis=(1, 2))
+        corr_sq = np.maximum(1.0 + 2.0 * (k_ac1 * r1 + k_ac2 * r2 + k_ac3 * r3) / np.maximum(r0, 1e-4), 0.5)
+        sigma_mf = np.clip(mean_abs * 1.25331414 * np.sqrt(corr_sq), 6.5, max_sig)
+        thresh = mult * sigma_mf  # (T,)
+
+        subgroups: list[list[int]] = []
+        if full_grid:
+            for q in range(4):
+                qx, qy = q & 1, q >> 1
+                subgroups.append([(qy * 2 + dy) * 4 + (qx * 2 + dx) for dy in range(2) for dx in range(2)])
+        else:
+            for q in range(4):
+                subgroups.append([q * 4 + k for k in range(4) if q * 4 + k < m])
+
+        if full_grid:
+            idx = np.arange(m)
+            lx, ly = idx & 3, idx >> 2
+            d2_mat = (lx[:, None] - lx[None, :]) ** 2 + (ly[:, None] - ly[None, :]) ** 2
+            d2_lim = 6
+            bleed_c = 0.35
+        else:
+            idx = np.arange(m)
+            d2_mat = (idx[:, None] - idx[None, :]) ** 2
+            d2_lim = 1
+            bleed_c = 0.25
+
+        shift_info = []
+        for p in shifts:
+            ks = max(0, 12 - int(p))
+            s0 = int(p) - 12 + ks
+            s1 = int(p) - 12 + 16
+            t_seg = tpl[:, ks:]
+            e_seg = np.sum(t_seg * t_seg, axis=1)
+            valid = e_seg > 0.25
+            inv_e = np.where(valid, 1.0 / np.maximum(e_seg, 1e-8), 0.0)
+            shift_info.append((int(p), ks, s0, s1, t_seg, inv_e, np.sqrt(inv_e)))
+
+        tile_cnt = np.zeros((n_ticks, m), dtype=np.float32)
+
+        for pass_idx in range(2):
+            best_sc = np.zeros((n_ticks, m), dtype=np.float32)
+            best_am = np.zeros((n_ticks, m), dtype=np.float32)
+            best_p = np.full((n_ticks, m), 3, dtype=np.int32)
+            for p, ks, s0, s1, t_seg, inv_e, sqrt_inv_e in shift_info:
+                dot = np.einsum("tmk,mk->tm", sig[:, :, s0:s1], t_seg)
+                sc_p = dot * sqrt_inv_e[None, :]
+                better = sc_p > best_sc
+                best_sc = np.where(better, sc_p, best_sc)
+                best_am = np.where(better, dot * inv_e[None, :], best_am)
+                best_p = np.where(better, p, best_p)
+
+            for sg in subgroups:
+                if not sg:
+                    continue
+                sg_arr = np.asarray(sg, dtype=np.int32)
+                sg_sc = best_sc[:, sg_arr]
+                local_best = np.argmax(sg_sc, axis=1)
+                max_sc = sg_sc[np.arange(n_ticks), local_best]
+                wc = np.where(max_sc > thresh, sg_arr[local_best], -1)
+                active_t = np.nonzero(wc >= 0)[0]
+                if active_t.size == 0:
+                    continue
+                w_ch = wc[active_t]
+                tile_cnt[active_t, w_ch] += 1.0
+                if pass_idx == 0:
+                    w_am = best_am[active_t, w_ch]
+                    w_p = best_p[active_t, w_ch]
+                    for ti, wci, wam, wp in zip(active_t, w_ch, w_am, w_p):
+                        ks = max(0, 12 - int(wp))
+                        s0 = int(wp) - 12 + ks
+                        s1 = int(wp) - 12 + 16
+                        tv = tpl[wci, ks:]
+                        ne = float(np.sum(tv * tv))
+                        sig[ti, wci, s0:s1] -= wam * tv
+                        if ne > 0.25:
+                            d2_row = d2_mat[wci]
+                            nbrs = np.nonzero((d2_row > 0) & (d2_row <= d2_lim))[0]
+                            if nbrs.size > 0:
+                                ndot = sig[ti, nbrs, s0:s1] @ tv
+                                max_bleed = wam * (bleed_c / np.sqrt(d2_row[nbrs].astype(np.float32)))
+                                sub_amp = np.clip(ndot / ne, 0.0, max_bleed)
+                                sig[ti, nbrs, s0:s1] -= sub_amp[:, None] * tv[None, :]
+
+        det[:, gchs] = tile_cnt
+
+    return det
+
+
 def detect_spikes_shared(
     clean_uV: np.ndarray,
     stim_mask: np.ndarray,
@@ -1313,7 +1517,7 @@ def _plot_real_dataset_comparison(
     ax.set_title(
         f"{n1_header}\n"
         f"NB Rej: GPU={n1_res.gpu_artifact_rejection_noblank_dB:.1f} vs Offline={n1_res.offline_eraasr_artifact_rejection_noblank_dB or 0.0:.1f} dB | "
-        f"In-Train F1: Shared={n1_res.gpu_in_train_f1:.2f}, GPU OMP={n1_res.gpu_omp_in_train_f1:.2f}",
+        f"In-Train F1: Shared MF={n1_res.gpu_in_train_f1:.2f}, GPU OMP={n1_res.gpu_omp_in_train_f1:.2f}",
         fontsize=8.3,
     )
     ax.set_xlabel("Time (ms)")
@@ -1338,18 +1542,29 @@ def _plot_real_dataset_comparison(
     ax.plot(t_er_ms, er_clean_pca_nb[s0_er:s1_er, ch_er], color="#d2a8ff", alpha=0.85, lw=0.85, label="Offline 3-Stage ERAASR (K=4,2,4; blank=0)")
     if er_clean_gpu_nb is not None:
         ax.plot(t_er_ms, er_clean_gpu_nb[s0_er:s1_er, ch_er], color="#58a6ff", lw=0.95, label="Stage-1 Causal LOCO GPU (K=4; blank=0)")
+    er_raw_pk_mv = float(np.max(np.abs(er_raw[s0_er:s1_er, ch_er])) * 0.25) / 1000.0
     ax.set_title(
         f"{er_badge}\n"
         f"30-Tr Mean/Min NB: GPU={er_res.gpu_per_trial_mean_rej_noblank_dB:.1f}/{er_res.gpu_per_trial_min_rej_noblank_dB:.1f} vs "
         f"Off={er_res.offline_eraasr_per_trial_mean_rej_noblank_dB or 0.0:.1f}/{er_res.offline_eraasr_per_trial_min_rej_noblank_dB or 0.0:.1f} dB | "
         f"1ch Surv: GPU={er_res.gpu_single_ch_spike_survival_mean_pct:.0f}% vs LOO-Off={er_res.offline_eraasr_single_ch_spike_survival_mean_pct:.0f}%\n"
-        f"In-Train F1: Shared={er_res.gpu_in_train_f1:.2f} (Off={er_res.offline_eraasr_in_train_f1 or 0.0:.2f}), "
+        f"In-Train F1: Shared MF={er_res.gpu_in_train_f1:.2f} (Off={er_res.offline_eraasr_in_train_f1 or 0.0:.2f}), "
         f"GPU OMP={er_res.gpu_omp_in_train_f1:.2f} | 0-Inj In-Tr Rate: GPU={er_res.gpu_unspiked_in_train_fp_hz_ch:.0f} vs Off={er_res.offline_eraasr_unspiked_in_train_fp_hz_ch or 0.0:.0f} Hz/ch",
         fontsize=7.8,
     )
     ax.set_xlabel("Time (ms)")
-    ax.set_ylabel("Amplitude (uV)")
+    ax.set_ylabel("Amplitude (uV, clipped ±600)")
     ax.set_ylim(-600, 600)
+    ax.text(
+        0.015, 0.035,
+        f"raw pk ±{er_raw_pk_mv:.1f} mV clipped",
+        transform=ax.transAxes,
+        color="#ff7b72",
+        alpha=0.85,
+        fontsize=7.2,
+        va="bottom",
+        ha="left",
+    )
     ax.legend(facecolor="#0d1117", edgecolor="#30363d", labelcolor="#c9d1d9", fontsize=7.3, loc="upper right")
     ax.grid(alpha=0.18, color="#8b949e")
 
@@ -1414,17 +1629,19 @@ def _plot_real_dataset_comparison(
     for rect, val in zip(bars, lat_vals):
         cx_bar = rect.get_x() + rect.get_width() / 2
         if 1.00 <= val <= 2.8:
-            ax.text(cx_bar, val * 0.58, f"{val:.2f} ms", ha="center", va="center", color="#0d1117", fontweight="bold", fontsize=8.0)
+            ax.text(cx_bar, val * 0.36, f"{val:.2f} ms", ha="center", va="center", color="#0d1117", fontweight="bold", fontsize=8.0)
         elif val < 1.00:
             ax.text(cx_bar, val * 1.12, f"{val:.2f} ms", ha="center", va="bottom", color="#c9d1d9", fontsize=8.0)
         else:
             ax.text(cx_bar, val * 1.25, f"{val:.1f} ms", ha="center", va="bottom", color="#c9d1d9", fontsize=8.0)
-    legend_handles = [
-        budget_line,
-        Patch(facecolor="#3fb950", label="<= 2.0 ms (Meets Budget)"),
-        Patch(facecolor="#d29922", label="> 2.0 ms (Exceeds Budget)"),
-        Patch(facecolor="#f85149", label=">> 2.0 ms (Non-Causal Offline)"),
-    ]
+    active_colors = set(colors)
+    legend_handles = [budget_line]
+    if "#3fb950" in active_colors:
+        legend_handles.append(Patch(facecolor="#3fb950", label="<= 2.0 ms (Meets Budget)"))
+    if "#d29922" in active_colors:
+        legend_handles.append(Patch(facecolor="#d29922", label="> 2.0 ms (Exceeds Budget)"))
+    if "#f85149" in active_colors:
+        legend_handles.append(Patch(facecolor="#f85149", label=">> 2.0 ms (Non-Causal Offline)"))
     ax.legend(handles=legend_handles, facecolor="#0d1117", edgecolor="#30363d", labelcolor="#c9d1d9", fontsize=7.5, loc="upper left")
     ax.grid(axis="y", alpha=0.18, color="#8b949e")
 
@@ -1451,6 +1668,7 @@ def _evaluate_dataset(
     n_source_files: int,
     run_gpu: bool,
     lib_path: Path | None,
+    omp_seed: int = 20261215,
 ) -> tuple[DatasetBenchmarkResult, np.ndarray | None, np.ndarray]:
     """Run Offline 3-Stage PCA-ERAASR (K=4,2,4) and Stage-1 Causal LOCO GPU apples-to-apples."""
     n_ticks = int(stim_mask.size)
@@ -1503,11 +1721,21 @@ def _evaluate_dataset(
     off_unsp_q_fp = compute_detection_rate_hz_ch(off_unsp_det, quiet_mask)
     off_unsp_t_fp = compute_detection_rate_hz_ch(off_unsp_det, in_train_mask)
 
+    # Mirrored Stage-1 OMP detector on Offline True LOO ERAASR output (eliminates apples-to-oranges gaps)
+    off_omp_nb = detect_spikes_omp_mirror(off_clean_nb, stim_mask, seed=omp_seed)
+    off_omp_p, off_omp_r, off_omp_f1 = compute_spike_recovery_f1(gt_spikes, off_omp_nb, stim_mask, eval_mask=all_valid_mask)
+    off_omp_pt, off_omp_rt, off_omp_f1t = compute_spike_recovery_f1(gt_spikes, off_omp_nb, stim_mask, eval_mask=in_train_mask)
+    _, _, off_omp_f1q = compute_spike_recovery_f1(gt_spikes, off_omp_nb, stim_mask, eval_mask=quiet_mask)
+    off_omp_unsp = detect_spikes_omp_mirror(off_unsp_clean, stim_mask, seed=omp_seed)
+    off_omp_unsp_q_fp = compute_detection_rate_hz_ch(off_omp_unsp, quiet_mask)
+    off_omp_unsp_t_fp = compute_detection_rate_hz_ch(off_omp_unsp, in_train_mask)
+
     print(
         f"  [Offline 3-Stage {n_channels}ch, {n_trials} tr] NB rej={off_rej_nb:.2f} dB "
         f"(trial mean={off_tr_mean:.2f}, min={off_tr_min:.2f} @ tr{off_tr_worst}), B1={off_rej_b1:.2f} dB | "
-        f"Shared F1: all={off_f1:.3f}, in-train={off_f1t:.3f} (P={off_pt:.3f} R={off_rt:.3f}), quiet={off_f1q:.3f} | "
-        f"Unspiked FP: quiet={off_unsp_q_fp:.2f}, in-train={off_unsp_t_fp:.2f} Hz/ch | "
+        f"Shared MF F1: all={off_f1:.3f}, in-train={off_f1t:.3f} (P={off_pt:.3f} R={off_rt:.3f}), quiet={off_f1q:.3f} | "
+        f"OMP Mirror F1: all={off_omp_f1:.3f}, in-train={off_omp_f1t:.3f}, quiet={off_omp_f1q:.3f} | "
+        f"Unspiked FP (Hz/ch): Shared q={off_unsp_q_fp:.2f} t={off_unsp_t_fp:.2f}, OMP q={off_omp_unsp_q_fp:.2f} t={off_omp_unsp_t_fp:.2f} | "
         f"wall={off_wall_nb:.1f} ms, lookahead={off_lag_ms:.1f} ms"
     )
 
@@ -1640,6 +1868,15 @@ def _evaluate_dataset(
             offline_eraasr_blank1_in_train_f1=off_b1_f1t,
             offline_eraasr_unspiked_quiet_fp_hz_ch=float(off_unsp_q_fp),
             offline_eraasr_unspiked_in_train_fp_hz_ch=float(off_unsp_t_fp),
+            offline_eraasr_omp_spike_precision=off_omp_p,
+            offline_eraasr_omp_spike_recall=off_omp_r,
+            offline_eraasr_omp_spike_f1=off_omp_f1,
+            offline_eraasr_omp_in_train_precision=off_omp_pt,
+            offline_eraasr_omp_in_train_recall=off_omp_rt,
+            offline_eraasr_omp_in_train_f1=off_omp_f1t,
+            offline_eraasr_omp_quiet_f1=off_omp_f1q,
+            offline_eraasr_omp_unspiked_quiet_fp_hz_ch=float(off_omp_unsp_q_fp),
+            offline_eraasr_omp_unspiked_in_train_fp_hz_ch=float(off_omp_unsp_t_fp),
             offline_eraasr_single_ch_spike_survival_mean_pct=float(surv_info["off_mean_pct"]),
             offline_eraasr_single_ch_spike_survival_min_pct=float(surv_info["off_min_pct"]),
             offline_eraasr_single_ch_spike_survival_ch10_pct=float(surv_info["off_ch10_pct"]),
@@ -1683,6 +1920,15 @@ def _evaluate_dataset(
             offline_eraasr_blank1_in_train_f1=off_b1_f1t,
             offline_eraasr_unspiked_quiet_fp_hz_ch=float(off_unsp_q_fp),
             offline_eraasr_unspiked_in_train_fp_hz_ch=float(off_unsp_t_fp),
+            offline_eraasr_omp_spike_precision=off_omp_p,
+            offline_eraasr_omp_spike_recall=off_omp_r,
+            offline_eraasr_omp_spike_f1=off_omp_f1,
+            offline_eraasr_omp_in_train_precision=off_omp_pt,
+            offline_eraasr_omp_in_train_recall=off_omp_rt,
+            offline_eraasr_omp_in_train_f1=off_omp_f1t,
+            offline_eraasr_omp_quiet_f1=off_omp_f1q,
+            offline_eraasr_omp_unspiked_quiet_fp_hz_ch=float(off_omp_unsp_q_fp),
+            offline_eraasr_omp_unspiked_in_train_fp_hz_ch=float(off_omp_unsp_t_fp),
             offline_eraasr_single_ch_spike_survival_mean_pct=float(surv_info["off_mean_pct"]),
             offline_eraasr_single_ch_spike_survival_min_pct=float(surv_info["off_min_pct"]),
             offline_eraasr_single_ch_spike_survival_ch10_pct=float(surv_info["off_ch10_pct"]),

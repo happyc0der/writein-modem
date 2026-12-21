@@ -1,10 +1,7 @@
-=== DATE_UTC ===
-Sat Dec 19 04:21:09 AM UTC 2026
+=== uname -a (rc=0) ===
+Linux dd84c9c5253c 6.6.159+ #1 SMP Thu Oct 22 03:07:54 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
 
-=== UNAME ===
-Linux 3aa27fc9eaec 6.6.159+ #1 SMP Thu Oct 22 03:07:54 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
-
-=== OS_RELEASE ===
+=== cat /etc/os-release (rc=0) ===
 PRETTY_NAME="Ubuntu 24.04.5 LTS"
 NAME="Ubuntu"
 VERSION_ID="24.04"
@@ -19,7 +16,7 @@ PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-poli
 UBUNTU_CODENAME=noble
 LOGO=ubuntu-logo
 
-=== LSCPU ===
+=== lscpu (rc=0) ===
 Architecture:                            x86_64
 CPU op-mode(s):                          32-bit, 64-bit
 Address sizes:                           46 bits physical, 48 bits virtual
@@ -34,7 +31,7 @@ Thread(s) per core:                      2
 Core(s) per socket:                      6
 Socket(s):                               1
 Stepping:                                7
-BogoMIPS:                                4400.34
+BogoMIPS:                                4400.45
 Flags:                                   fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ss ht syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology nonstop_tsc cpuid tsc_known_freq pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 hle avx2 smep bmi2 erms invpcid rtm mpx avx512f avx512dq rdseed adx smap clflushopt clwb avx512cd avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves arat avx512_vnni md_clear arch_capabilities
 Hypervisor vendor:                       KVM
 Virtualization type:                     full
@@ -62,13 +59,13 @@ Vulnerability Tsa:                       Not affected
 Vulnerability Tsx async abort:           Vulnerable
 Vulnerability Vmscape:                   Not affected
 
-=== FREE_H ===
+=== free -h (rc=0) ===
                total        used        free      shared  buff/cache   available
-Mem:            52Gi       1.6Gi        48Gi       2.6Mi       3.7Gi        51Gi
+Mem:            52Gi       1.7Gi        48Gi       2.6Mi       3.6Gi        51Gi
 Swap:             0B          0B          0B
 
-=== NVIDIA_SMI ===
-Sat Dec 19 04:21:09 2026       
+=== nvidia-smi (rc=0) ===
+Mon Dec 21 20:15:39 2026       
 +-----------------------------------------------------------------------------------------+
 | NVIDIA-SMI 580.82.07              Driver Version: 580.82.07      CUDA Version: 13.0     |
 +-----------------------------------------+------------------------+----------------------+
@@ -77,7 +74,7 @@ Sat Dec 19 04:21:09 2026
 |                                         |                        |               MIG M. |
 |=========================================+========================+======================|
 |   0  NVIDIA L4                      Off |   00000000:00:03.0 Off |                    0 |
-| N/A   37C    P8             13W /   72W |       0MiB /  23034MiB |      0%      Default |
+| N/A   36C    P8             12W /   72W |       0MiB /  23034MiB |      0%      Default |
 |                                         |                        |                  N/A |
 +-----------------------------------------+------------------------+----------------------+
 
@@ -89,35 +86,32 @@ Sat Dec 19 04:21:09 2026
 |  No running processes found                                                             |
 +-----------------------------------------------------------------------------------------+
 
-=== NVIDIA_SMI_QUERY ===
-name, compute_cap, driver_version, memory.total [MiB], clocks.max.sm [MHz], power.limit [W]
-NVIDIA L4, 8.9, 580.82.07, 23034 MiB, 2040 MHz, 72.00 W
+=== nvidia-smi --query-gpu=name,driver_version,memory.total,compute_cap,persistence_mode,clocks.max.sm,clocks.max.mem --format=csv (rc=0) ===
+name, driver_version, memory.total [MiB], compute_cap, persistence_mode, clocks.max.sm [MHz], clocks.max.memory [MHz]
+NVIDIA L4, 580.82.07, 23034 MiB, 8.9, Disabled, 2040 MHz, 6251 MHz
 
-=== NVCC_VERSION ===
-nvcc: NVIDIA (R) Cuda compiler driver
-Copyright (c) 2005-2025 NVIDIA Corporation
-Built on Wed_Aug_20_01:58:59_PM_PDT_2025
-Cuda compilation tools, release 13.0, V13.0.88
-Build cuda_13.0.r13.0/compiler.36424714_0
-
-=== GCC_VERSION ===
+=== g++ --version (rc=0) ===
 g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
 Copyright (C) 2023 Free Software Foundation, Inc.
 This is free software; see the source for copying conditions.  There is NO
 warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 
-=== CMAKE_VERSION ===
+=== nvcc --version (rc=0) ===
+nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2025 NVIDIA Corporation
+Built on Wed_Aug_20_01:58:59_PM_PDT_2025
+Cuda compilation tools, release 13.0, V13.0.88
+Build cuda_13.0.r13.0/compiler.36424714_0
+
+=== cmake --version (rc=0) ===
 cmake version 3.31.10
 
 CMake suite maintained and supported by Kitware (kitware.com/cmake).
 
-=== NINJA_VERSION ===
+=== ninja --version (rc=0) ===
 1.11.1
 
-=== PYTHON_VERSION ===
+=== python3 --version (rc=0) ===
 Python 3.13.18
-
-=== PYTHON_PKGS ===
-numpy=2.4.6 scipy=1.16.3 matplotlib=3.10.0 sklearn=1.6.1 requests=2.34.2 pillow=13.0.0
 
